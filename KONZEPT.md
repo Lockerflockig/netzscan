@@ -27,6 +27,7 @@ hält einen kurzen Verlauf und kann gezielt nach Geräten suchen.
 | Suche | `find` übergeht die Ignore-Liste standardmäßig (`--respect-ignore` schaltet um) |
 | Netz-Erkennung | MAC-Adresse des Gateways; Ersatz, wenn keine vorhanden: Subnetz |
 | Eigene Teile (Nutzer) | Hersteller-Suche (`vendor.rs`), Scan-Vergleich (`history.rs`, Funktion `compare`) |
+| Testen unter Windows | Docker Desktop: `docker/compose.yaml` mit Testnetz und drei Zielgeräten |
 
 ## 3. Architektur
 
@@ -131,6 +132,10 @@ Exit-Codes: 0 = OK bzw. gefunden, 1 = nicht gefunden bzw. Fehler, 2 = falsche Be
 | 8 | Filter, `find` (inkl. `--first/--wait`), `watch` | Claude (Filter-Parser evtl. Nutzer) |
 | 9 | Alias, `wol`, `--json`, `--format`, `--stats`, CSV, Completions, Migration der Python-Daten | Claude |
 
+**Stand (2026-12-08):** Schritte 1, 2, 3 und 5 sind umgesetzt; offen sind dort nur die beiden
+Übungsaufgaben. Getestet im Docker-Testnetz: Installer als normaler Benutzer, `check`, Scan über den
+installierten Probe, Ignore-Liste, Skip-Modus, Verlauf, Ordnerwechsel, Deinstallation.
+
 Später, optional: Benachrichtigung bei neuem Gerät (nur solange netscan im Vordergrund läuft),
 Port-Check per TCP für ein ausgewähltes Gerät, `--update-oui`.
 
@@ -234,5 +239,4 @@ Fertig, wenn `cargo test -p netscan vendor` bzw. `… history` grün ist.
 
 ## 14. Offen
 
-- Speicherort des Projekts / GitHub-Repo zum Pushen.
 - Filter-Parser (`filter.rs`) als dritte eigene Aufgabe? (optional, ⭐⭐)

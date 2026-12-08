@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=netscan
+GenericName=Network scanner
+Comment=Show all devices on the current network
+Exec={exec}
+Terminal={terminal}
+Icon=network-workgroup
+Categories=Network;System;Monitor;
+Keywords=network;scan;lan;wifi;devices;arp;

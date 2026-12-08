@@ -1,0 +1,53 @@
+# Testnetz für netscan mit drei Zielgeräten.
+#   cd docker
+#   docker compose run --rm netscan          # installieren + Shell als tester
+#   docker compose run --rm netscan demo     # installieren + kurze Vorführung
+#   docker compose run --rm netscan test     # nur cargo test
+#   docker compose down                      # Zielgeräte und Netz wieder entfernen
+name: netscan-test
+
+x-target: &target
+  image: busybox:stable
+  command: ["tail", "-f", "/dev/null"]
+  networks: [testnet]
+  init: true
+
+services:
+  netscan:
+    build: .
+    hostname: laptop
+    mac_address: "02:77:00:00:00:32"
+    networks: [testnet]
+    stdin_open: true
+    tty: true
+    depends_on: [drucker, nas, tv]
+    volumes:
+      - ..:/home/tester/netzscan                 # dein Quellcode (Änderungen wirken sofort)
+      - target:/home/tester/netzscan/target      # Build-Ergebnisse (schnell, nicht auf Windows)
+      - cargo-registry:/usr/local/cargo/registry # heruntergeladene Crates
+      - state:/home/tester/.local/state          # netscan-Daten bleiben zwischen Starts erhalten
+
+  drucker:
+    <<: *target
+    hostname: drucker
+    mac_address: "02:77:00:00:00:02"
+  nas:
+    <<: *target
+    hostname: nas
+    mac_address: "02:77:00:00:00:03"
+  tv:
+    <<: *target
+    hostname: tv
+    mac_address: "02:77:00:00:00:04"
+
+networks:
+  testnet:
+    ipam:
+      config:
+        - subnet: 10.77.0.0/24
+          gateway: 10.77.0.1
+
+volumes:
+  target:
+  cargo-registry:
+  state:
