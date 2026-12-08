@@ -1,0 +1,238 @@
+# netscan (Rust) – Konzept
+
+Stand: 2026-12-08 · Nachfolger der Python-Version (`netscan-void-install.sh`)
+
+## 1. Ziel und Rahmen
+
+netscan zeigt alle Geräte im gerade verbundenen Netz: IPv4, IPv6, MAC, Hersteller, Name,
+Antwortzeit. Es merkt sich Geräte pro Netz, markiert neue, kann Bekannte ausblenden,
+hält einen kurzen Verlauf und kann gezielt nach Geräten suchen.
+
+- Läuft **nur im Vordergrund**: Terminal-Oberfläche (TUI) oder einmalige Ausgabe. Kein Dienst.
+- Ohne Netz: Meldung „Keine Netzverbindung“ und Ende, kein Warten.
+- Gedacht für einen Benutzer, Rechte aber über die **Gruppe `netscan`**, damit
+  weitere Benutzer jederzeit möglich sind.
+- Ziel-Distros: Void (runit), Arch, Debian/Ubuntu, Gentoo. Keine Laufzeit-Abhängigkeiten
+  (kein nmap, ping, iproute2, nbtscan, sudo).
+
+## 2. Entscheidungen
+
+| Thema | Entscheidung |
+|---|---|
+| Sprache | Rust, ohne async (Threads statt tokio) |
+| Rechte | `netscan-probe` mit `cap_net_raw`, Datei `root:netscan 0750`; kein sudo/doas |
+| Installation | Rust-Installer `cargo xtask install`, fragt den Installationsordner ab |
+| Start | nur Vordergrund; Startmenü-Eintrag über `.desktop`-Datei, kein Dienst, kein Autostart |
+| Kommandozeile | Unterbefehle (`netscan find …`); ohne Unterbefehl startet die TUI |
+| Suche | `find` übergeht die Ignore-Liste standardmäßig (`--respect-ignore` schaltet um) |
+| Netz-Erkennung | MAC-Adresse des Gateways; Ersatz, wenn keine vorhanden: Subnetz |
+| Eigene Teile (Nutzer) | Hersteller-Suche (`vendor.rs`), Scan-Vergleich (`history.rs`, Funktion `compare`) |
+
+## 3. Architektur
+
+```
+┌──────────────────────────────┐   JSON-Zeilen (stdout)   ┌─────────────────────────┐
+│ netscan  (normaler Benutzer) │ ◄─────────────────────── │ netscan-probe           │
+│ TUI, CLI, Namen, Speicherung │ ───────────────────────► │ cap_net_raw, sonst nix  │
+│ Verlauf, Filter, Export, WoL │   Ausschlussliste (stdin)│ ARP-Scan, ICMPv6/NDP    │
+└──────────────────────────────┘                          └─────────────────────────┘
+```
+
+- **netscan-probe** ist klein und liest keine Konfiguration, kein `$HOME`, keine Umgebungsvariablen.
+  Es ermittelt Schnittstelle und Netz selbst (Netlink) und scannt nur das eigene Netz
+  (Grenze /22, größere Netze → eigenes /24).
+- **netscan** löst Namen ohne Sonderrechte auf (DNS über den System-Resolver, mDNS als
+  Unicast-Antwort, NetBIOS über UDP 137) und verarbeitet alles Weitere.
+- Der Pfad zu `netscan-probe` wird beim Bauen fest eingetragen (`env!`), der Installer setzt ihn.
+
+### Protokoll Probe → netscan (eine JSON-Zeile pro Ereignis, sofort ausgegeben)
+
+```json
+{"type":"net","dev":"wlan0","ip":"192.168.178.20","mac":"…","cidr":"192.168.178.20/24","net":"192.168.178.0/24","gateway":"192.168.178.1","gateway_mac":"…","note":""}
+{"type":"host","ip":"192.168.178.31","mac":"b8:27:eb:…","rtt_ms":1.8}
+{"type":"host6","ip6":"fe80::…","mac":"b8:27:eb:…","router":false}
+{"type":"done","skipped":3}
+{"type":"error","msg":"Keine Netzverbindung"}
+```
+
+Ergebnisse kommen live. Davon profitieren die TUI (Geräte erscheinen nach und nach) und
+`find --first` (früher Abbruch). Stdin: optionale JSON-Liste auszuschließender IPv4-Adressen,
+streng geprüft wie bisher (nur Adressen im gescannten Netz, max. 4096).
+
+## 4. Ordnerstruktur
+
+```
+netscan/
+├── Cargo.toml                 # Workspace
+├── KONZEPT.md
+├── README.md
+├── common/                    # gemeinsame Typen + Probe-Protokoll
+│   └── src/lib.rs
+├── netscan-probe/
+│   └── src/ main.rs  netinfo.rs  arp.rs  ndp.rs
+├── netscan/
+│   └── src/ main.rs  cli.rs  scan.rs  store.rs  history.rs  vendor.rs
+│            filter.rs  export.rs  wol.rs  sanitize.rs
+│            names/ mod.rs  dns.rs  mdns.rs  netbios.rs
+│            tui/   mod.rs  table.rs  detail.rs  input.rs
+└── xtask/
+    ├── src/main.rs            # install, uninstall, check
+    └── templates/netscan.desktop
+```
+
+## 5. Kommandozeile
+
+```
+netscan                                   TUI im Terminal, sonst Tabelle (Pipe/Cron)
+netscan scan [--all] [--csv FILE] [--json] [--sort KEY] [FILTER…]
+netscan find FILTER… [--first | --count N] [--ip-only] [--format TPL]
+                     [--wait [--timeout DAUER] | --wait-gone] [--respect-ignore]
+netscan watch [--interval SEK] [FILTER…]  einfache Wiederholung ohne TUI
+netscan ignore add [--all-current] [IP|MAC…] | rm IP|MAC | clear | list | skip on|off
+netscan alias set IP|MAC NAME | rm IP|MAC | list
+netscan net list | rename NAME            Netze verwalten (Anzeigename)
+netscan history list | show N | compare [A B]
+netscan wol IP|MAC|ALIAS
+netscan completions bash|zsh|fish
+```
+
+Exit-Codes: 0 = OK bzw. gefunden, 1 = nicht gefunden bzw. Fehler, 2 = falsche Bedienung.
+
+## 6. Filter und Suche
+
+| Kriterium | Beispiel | sofort bekannt? |
+|---|---|---|
+| ohne Präfix | `pi` (sucht in Name, Alias, Hersteller) | teils |
+| `name:` | `name:drucker` | nein (Namensauflösung) |
+| `vendor:` | `vendor:raspberry` | ja |
+| `alias:` | `alias:büro` | ja |
+| `ip:` | `ip:192.168.1.50-99`, `ip:192.168.1.0/28` | ja |
+| `mac:` | `mac:b8:27:eb` (Präfix) | ja |
+| `is:` | `is:new`, `is:random-mac`, `is:ipv6-only`, `is:offline`, `is:ignored` | ja |
+
+- Groß-/Kleinschreibung egal, Teilwörter, `*` als Platzhalter, mehrere Kriterien = UND,
+  `-` davor = NICHT. Keine regulären Ausdrücke.
+- Erst günstige Kriterien prüfen; Namen nur auflösen, wenn der Filter sie braucht.
+- „Erster Treffer“ = erstes antwortendes Gerät; bei `--first` Hinweis, dass nicht weitergesucht wurde.
+- Gespeicherte Filter in `config.toml`: `[filters] pis = "vendor:raspberry"`, Aufruf `netscan find @pis`.
+- TUI: `/` öffnet den Filter live, `Tab` wechselt zwischen „nur Treffer“ und „hervorheben“.
+
+## 7. Funktionen und Reihenfolge
+
+| Schritt | Inhalt | Wer |
+|---|---|---|
+| 1 | Workspace, gemeinsame Typen, CLI-Gerüst (clap), `xtask install/uninstall/check` | Claude |
+| 2 | Probe: Netlink (Route, Adresse, Gateway-MAC), ARP-Scan IPv4, JSON-Zeilen | Claude |
+| 3 | Tabelle (nicht-TUI), Hersteller-Suche, Speicherung, „NEU“, Ignore-Liste | **Nutzer: vendor.rs**, Rest Claude |
+| 4 | Namen: DNS, mDNS, NetBIOS; Steuerzeichen filtern | Claude |
+| 5 | Verlauf (3 Scans pro Netz), `history compare` | **Nutzer: compare()**, Rest Claude |
+| 6 | IPv6: Multicast-Echo mit vollem Zeitfenster, NDP mit Zustandsfilter | Claude |
+| 7 | TUI: feste Kopfzeile, Scrollen, Sortieren, Detailansicht, Tasten für ignore/alias | Claude |
+| 8 | Filter, `find` (inkl. `--first/--wait`), `watch` | Claude (Filter-Parser evtl. Nutzer) |
+| 9 | Alias, `wol`, `--json`, `--format`, `--stats`, CSV, Completions, Migration der Python-Daten | Claude |
+
+Später, optional: Benachrichtigung bei neuem Gerät (nur solange netscan im Vordergrund läuft),
+Port-Check per TCP für ein ausgewähltes Gerät, `--update-oui`.
+
+## 8. Datenhaltung
+
+```
+~/.config/netscan/config.toml                    Einstellungen, gespeicherte Filter
+~/.local/state/netscan/networks/<netz-id>.json   Geräte, Ignore-Liste, Aliase, Skip-Modus
+~/.local/state/netscan/history/<netz-id>/scan-<zeit>.json   letzte 3 Scans
+~/.local/state/netscan/install.json              vom Installer: alle installierten Dateien
+```
+
+- **Netz-ID** = MAC des Gateways (z. B. `gw-3c-a6-2f-…`); Ersatz ohne Gateway: Subnetz.
+  Anzeigename aus SSID oder `netscan net rename`.
+- Pro Gerät (Schlüssel: MAC, ohne MAC: IP): erste/letzte Sichtung, IPs, Namen, Alias, ignoriert.
+- Speichern immer **atomar** (temporäre Datei + `rename`) und mit **Dateisperre**
+  (`File::lock`), falls zwei netscan gleichzeitig laufen.
+- Home-Verzeichnis über `getpwuid()`, nicht über `$HOME`.
+- **Migration**: Alte Python-Daten (`~/.local/state/netscan/ignored-*.json`, `known-*.json`,
+  `history/`) werden beim ersten Scan in einem Netz übernommen, wenn SSID und Subnetz passen.
+  Nur die Hinweis-Spalte wird übersetzt, keine Namen (Review #9).
+
+## 9. Installer (`cargo xtask …`)
+
+```
+Wohin soll netscan installiert werden?
+  1) /usr/local      (Standard, für alle Benutzer der Gruppe netscan)
+  2) /opt/netscan
+  3) ~/.local        (nur für dich)
+  4) eigener Pfad
+Auswahl [1]:
+```
+
+`install`:
+1. Voraussetzungen prüfen: Rust-Toolchain, `setcap`, `groupadd`/`usermod`. Bei Fehlen Hinweis mit
+   Paketname pro Distro (`libcap-progs` Void, `libcap` Arch, `libcap2-bin` Debian/Ubuntu,
+   `sys-libs/libcap` Gentoo).
+2. Ordner abfragen (oder `--prefix`); bei Update den letzten Ordner vorschlagen.
+3. `cargo build --release` mit eingetragenem Probe-Pfad.
+4. Gruppe `netscan` anlegen, Benutzer hinzufügen (Hinweis: neu anmelden).
+5. `netscan` nach `<prefix>/bin/`.
+   `netscan-probe` nach `<prefix>/libexec/netscan/`, **bei Home-Ordnern aber nach
+   `/usr/local/libexec/netscan/`**. Besitzer `root:netscan`, Rechte `0750`, `setcap cap_net_raw=ep`.
+   Der Installer prüft: Ordner gehört root und ist für andere nicht beschreibbar. Er prüft danach
+   mit `getcap`, ob das Dateisystem die Capability gespeichert hat.
+6. `.desktop`-Datei mit absolutem Pfad und Standardsymbol `network-workgroup`:
+   `/usr/local` und `/opt` → `/usr/local/share/applications/`, Home → `~/.local/share/applications/`.
+   Terminal: `Terminal=true`, oder bei gesetztem `$TERMINAL` bzw. auf Nachfrage
+   `Exec=<terminal> -e <pfad>/netscan` (für rofi/wofi).
+7. PATH prüfen, ggf. Zeile für `.bashrc` vorschlagen.
+8. Alte Python-Version erkennen und nach Rückfrage entfernen
+   (`/usr/local/bin/netscan`, `/usr/local/sbin/netscan-raw`, `/etc/sudoers.d/netscan`).
+9. Alle angelegten Dateien in `install.json` festhalten.
+
+Jeder Befehl mit root-Rechten wird vorher angezeigt und per `sudo` ausgeführt.
+Mit `--dry-run` wird nur angezeigt. Der Installer ist gefahrlos wiederholbar.
+`uninstall` entfernt genau die Dateien aus `install.json`; die Gruppe nur nach Rückfrage.
+`check` prüft Gruppe, Capability, Pfade und Rechte, ohne etwas zu ändern.
+
+Rust selbst: über rustup installieren (Distro-Pakete teils zu alt, z. B. Debian 12: rustc 1.63).
+
+## 10. Sicherheit (Lehren aus dem Review der Python-Version)
+
+- Probe: nur `cap_net_raw`, keine Argumente außer festen Schaltern, Eingaben streng geprüft,
+  keine Konfiguration/Umgebung gelesen, liegt in einem Ordner, der root gehört.
+- Alles aus dem Netz (DNS-, mDNS-, NetBIOS-Namen, SSID) wird vor der Ausgabe von
+  Steuerzeichen befreit (`sanitize.rs`); CSV-Werte mit `= + - @` am Anfang werden entschärft.
+- Atomare Schreibvorgänge, Dateisperre, Zeitlimits bei jeder Netzwerkoperation.
+- IPv6-Nachbarn nur übernehmen, wenn sie geantwortet haben oder per IPv4 bekannt sind
+  (keine Geister aus `STALE`-Einträgen, Review #1).
+
+## 11. Bibliotheken (Crates)
+
+`clap` (+ `clap_complete`), `serde`, `serde_json`, `toml`, `anyhow`, `ratatui` + `crossterm`,
+`pnet_datalink` / `pnet_packet` (ARP, ICMPv6), `netlink-packet-route` + `netlink-sys`,
+`dns-lookup` (System-Resolver), `csv`.
+
+## 12. Eigene Aufgaben (Nutzer)
+
+Jeweils eigene Datei mit `todo!()`-Lücken, Erklärungen im Kommentar und fertigen Tests.
+Fertig, wenn `cargo test -p netscan vendor` bzw. `… history` grün ist.
+
+**`vendor.rs` – Hersteller-Suche (⭐)**
+- `Vendors::parse(text: &str) -> Vendors`: nmap-Format `AABBCC Herstellername` einlesen
+  (`#`-Zeilen und kaputte Zeilen überspringen) → `HashMap<String, String>`.
+- `Vendors::lookup(&self, mac: &str) -> Option<&str>`: `"b8:27:eb:12:34:56"` → `"Raspberry Pi Foundation"`.
+- `is_random_mac(mac: &str) -> bool`: Bit 0x02 im ersten Byte.
+- Zusatz (⭐⭐): zweites Format `B8-27-EB   (hex)		Hersteller` aus `oui.txt` (hwdata/ieee-data).
+
+**`history.rs` – Scan-Vergleich (⭐⭐)**
+- `compare(old: &[Device], new: &[Device]) -> Diff` mit `added`, `gone`, `moved` (gleiches Gerät,
+  andere IP). Gerät = MAC, ohne MAC: IP. Reihenfolge im Ergebnis: nach IP sortiert.
+
+## 13. Tests
+
+- Unit-Tests für reine Logik (Hersteller, Vergleich, Filter, Kürzen der Herstellernamen,
+  Zerlegen von Paketen aus aufgezeichneten Bytes).
+- Integrationstest: isoliertes Docker-Netz mit einigen Zielcontainern, Probe + netscan echt laufen lassen.
+  IPv6 ist in der Cloud-Umgebung nicht testbar (Kernel ohne IPv6) → Test auf dem echten Void-Rechner.
+- Installer: `--dry-run` auf allen vier Distros, echter Lauf auf Void.
+
+## 14. Offen
+
+- Speicherort des Projekts / GitHub-Repo zum Pushen.
+- Filter-Parser (`filter.rs`) als dritte eigene Aufgabe? (optional, ⭐⭐)
