@@ -65,17 +65,26 @@ impl Vendors {
         Vendors::default()
     }
 
-    /// TODO(du): Liest die Herstellerliste im nmap-Format.
-    ///
-    /// Regeln:
-    /// - Leere Zeilen und Zeilen, die mit `#` beginnen, überspringen.
-    /// - Eine gültige Zeile: genau 6 Hex-Zeichen, ein Leerzeichen, dann der Name.
-    /// - Der Schlüssel wird GROSS gespeichert (`b827eb` in der Datei → `B827EB`).
-    /// - Der Name wird mit `trim()` von Leerzeichen am Rand befreit. Leerer Name → Zeile überspringen.
-    /// - Alles andere (kaputte Zeilen) überspringen, nicht abstürzen.
+
     pub fn parse(text: &str) -> Vendors {
-        let map = HashMap::new();
-        let _ = text; // ← diese Zeile löschen, sobald du `text` benutzt
+        let mut map = HashMap::new();
+
+        for entry in text.lines() {
+
+            let entry = entry.trim_start();
+
+            if entry.is_empty() || entry.starts_with('#') {
+                continue;
+            }
+
+            let Some((oui, vendor)) = entry.split_once(' ') else {
+                continue;
+            };
+            let vendor = vendor.trim();
+            if oui.len() != 6 || !oui.chars().all(|c| c.is_ascii_hexdigit()){ continue }
+
+            map.insert(oui.to_uppercase(), vendor.to_owned());
+        }
         Vendors { map }
     }
 
