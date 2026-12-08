@@ -50,7 +50,7 @@ Befehl mit root-Rechten vorher an und richtet ein:
 - `netscan-probe` → `<ordner>/libexec/netscan/` (bei Ordnern im Home: `/usr/local/libexec/netscan/`),
   Besitzer `root:netscan`, Rechte `0750`, Capability `cap_net_raw` – **kein sudo zur Laufzeit**
 - Gruppe `netscan` mit dir als Mitglied (danach einmal ab- und wieder anmelden)
-- Startmenü-Eintrag und Bash-Vervollständigung
+- Startmenü-Eintrag und Vervollständigung für bash, fish und zsh (fish/zsh nur, wenn installiert)
 
 ```bash
 cargo xtask check                 # alles richtig eingerichtet?

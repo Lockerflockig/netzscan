@@ -328,15 +328,27 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
     }
     m.desktop = Some(lay.desktop.clone());
 
-    // 6. Shell-Vervollständigung (bash, nur für diesen Benutzer)
-    println!("\n[6/6] Bash completion …");
-    let comp = ctx.home.join(".local/share/bash-completion/completions/netscan");
-    if ctx.dry_run {
-        println!("  (dry run) write {}", comp.display());
-    } else if let Some(text) = sys::capture(&[&src_bin, "completions", "bash"]) {
-        ctx.write_user_file(&comp, text.as_bytes(), 0o644)?;
+    // 6. Shell-Vervollständigung (nur für diesen Benutzer): bash immer, fish und zsh wenn vorhanden.
+    println!("\n[6/6] Shell completion …");
+    let shell = sys::login_shell();
+    for (name, path) in completion_files(ctx) {
+        let wanted = name == "bash" || shell == name || sys::find_tool(name).is_some();
+        if !wanted {
+            continue;
+        }
+        if ctx.dry_run {
+            println!("  (dry run) write {}", path.display());
+        } else if let Some(text) = sys::capture(&[&src_bin, "completions", name]) {
+            ctx.write_user_file(&path, text.as_bytes(), 0o644)?;
+        } else {
+            println!("  ! could not create the {name} completion");
+            continue;
+        }
+        m.add_user_file(path);
     }
-    m.add_user_file(comp);
+    if shell == "zsh" {
+        println!("  zsh: make sure {} is in your fpath (before compinit).", zsh_completion_dir(ctx).display());
+    }
 
     m.prefix = lay.prefix.clone();
     m.bin = lay.bin.clone();
@@ -349,8 +361,7 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
     let bin_dir = lay.bin.parent().expect("bin has a parent");
     let in_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == bin_dir));
     if !in_path {
-        println!("Note: {} is not in your PATH. Add this line to ~/.bashrc:", bin_dir.display());
-        println!("  export PATH=\"{}:$PATH\"", bin_dir.display());
+        println!("Note: {} is not in your PATH. {}", bin_dir.display(), sys::path_hint(&shell, bin_dir));
     }
     if relogin {
         println!(
@@ -359,6 +370,19 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
     }
     println!("Start with: netscan     Check: cargo xtask check");
     Ok(true)
+}
+
+fn zsh_completion_dir(ctx: &Ctx) -> PathBuf {
+    ctx.data_dir().join("zsh/site-functions")
+}
+
+/// Wohin die Vervollständigung für welche Shell kommt (Benutzerordner, kein root nötig).
+fn completion_files(ctx: &Ctx) -> [(&'static str, PathBuf); 3] {
+    [
+        ("bash", ctx.data_dir().join("bash-completion/completions/netscan")),
+        ("fish", ctx.config_dir().join("fish/completions/netscan.fish")),
+        ("zsh", zsh_completion_dir(ctx).join("_netscan")),
+    ]
 }
 
 pub fn uninstall(ctx: &Ctx) -> Result<bool> {

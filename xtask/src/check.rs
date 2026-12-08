@@ -52,7 +52,7 @@ pub fn check(ctx: &Ctx, prefix: Option<PathBuf>) -> Result<bool> {
     if std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == bin_dir)) {
         r.ok(format!("{} is in PATH", bin_dir.display()));
     } else {
-        r.warn(format!("{} is not in PATH (start netscan with its full path)", bin_dir.display()));
+        r.warn(format!("{} is not in PATH. {}", bin_dir.display(), sys::path_hint(&sys::login_shell(), &bin_dir)));
     }
 
     println!("netscan-probe");

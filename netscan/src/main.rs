@@ -31,7 +31,10 @@ fn main() -> ExitCode {
         Some(Cmd::Net { cmd }) => commands::net(cmd),
         Some(Cmd::History { cmd }) => commands::history(cmd.as_ref()),
         Some(Cmd::Completions { shell }) => {
-            clap_complete::generate(*shell, &mut Cli::command(), "netscan", &mut std::io::stdout());
+            // Erst in einen Puffer: so führt ein geschlossenes Rohr (`| head`) nicht zum Absturz.
+            let mut buf = Vec::new();
+            clap_complete::generate(*shell, &mut Cli::command(), "netscan", &mut buf);
+            std::io::Write::write_all(&mut std::io::stdout(), &buf).ok();
             Ok(())
         }
         Some(Cmd::Find { .. }) | Some(Cmd::Watch) => not_yet(8),

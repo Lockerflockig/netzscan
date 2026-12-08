@@ -43,6 +43,22 @@ impl Ctx {
             .join("netscan")
     }
 
+    /// Konfigurationsordner (`$XDG_CONFIG_HOME` oder `~/.config`).
+    pub fn config_dir(&self) -> PathBuf {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| self.home.join(".config"))
+    }
+
+    /// Datenordner (`$XDG_DATA_HOME` oder `~/.local/share`).
+    pub fn data_dir(&self) -> PathBuf {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| self.home.join(".local/share"))
+    }
+
     /// Führt einen Befehl mit root-Rechten aus (`sudo`/`doas`).
     pub fn run_root(&self, args: &[&str]) -> Result<()> {
         self.exec(args, true)
@@ -224,6 +240,24 @@ pub fn desktop_quote(s: &str) -> String {
     }
 }
 
+/// Name der Login-Shell (`bash`, `fish`, `zsh`, …) aus `$SHELL`.
+pub fn login_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .and_then(|s| Path::new(&s).file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+/// Wie man `dir` dauerhaft in den PATH der Shell `shell` aufnimmt.
+pub fn path_hint(shell: &str, dir: &Path) -> String {
+    let d = dir.display();
+    match shell {
+        "fish" => format!("Run once in fish:\n  fish_add_path {}", sh_quote(&d.to_string())),
+        "zsh" => format!("Add this line to ~/.zshrc:\n  export PATH=\"{d}:$PATH\""),
+        _ => format!("Add this line to ~/.bashrc:\n  export PATH=\"{d}:$PATH\""),
+    }
+}
+
 /// `~` am Anfang durch das Home-Verzeichnis ersetzen.
 pub fn expand_home(p: &str, home: &Path) -> PathBuf {
     if p == "~" {
@@ -238,6 +272,15 @@ pub fn expand_home(p: &str, home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_hints() {
+        let d = Path::new("/home/u/.local/bin");
+        assert!(path_hint("fish", d).contains("fish_add_path /home/u/.local/bin"));
+        assert!(path_hint("zsh", d).contains("~/.zshrc"));
+        assert!(path_hint("bash", d).contains("~/.bashrc"));
+        assert!(path_hint("", d).contains("~/.bashrc"));
+    }
 
     #[test]
     fn quoting() {
