@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -53,6 +53,8 @@ pub struct Record {
     pub last_seen: String,
     #[serde(default)]
     pub ip: Option<Ipv4Addr>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ip6: Vec<Ipv6Addr>,
     #[serde(default)]
     pub vendor: String,
     #[serde(default)]

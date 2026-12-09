@@ -15,9 +15,12 @@ pub struct Device {
     /// Hersteller, voller Name (die Tabelle kürzt ihn).
     #[serde(default)]
     pub vendor: String,
-    /// Name aus DNS/mDNS/NetBIOS (ab Schritt 4).
+    /// Name aus DNS/mDNS/NetBIOS.
     #[serde(default)]
     pub name: String,
+    /// Eigener Name (`netscan alias set`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub alias: String,
     /// Antwortzeit in Millisekunden.
     pub rtt_ms: Option<f32>,
     /// Wann zum ersten Mal in diesem Netz gesehen (`2026-12-08 14:03`).
@@ -35,6 +38,9 @@ pub struct Device {
     /// Steht auf der Ignore-Liste.
     #[serde(default)]
     pub ignored: bool,
+    /// Bekannt, aber beim letzten Scan nicht gefunden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
 }
 
 impl Device {
@@ -45,6 +51,31 @@ impl Device {
             (None, Some(ip)) => ip.to_string(),
             (None, None) => String::new(),
         }
+    }
+
+    /// Anzeigename: eigener Name (Alias), sonst der aufgelöste Name.
+    pub fn label(&self) -> &str {
+        if self.alias.is_empty() { &self.name } else { &self.alias }
+    }
+
+    /// Nur per IPv6 erreichbar.
+    pub fn ipv6_only(&self) -> bool {
+        self.ip.is_none() && !self.ip6.is_empty()
+    }
+
+    /// Die aussagekräftigste IPv6-Adresse: global vor ULA (fd00::/8) vor link-lokal.
+    pub fn best_ip6(&self) -> Option<Ipv6Addr> {
+        let rank = |a: &Ipv6Addr| {
+            let s = a.segments()[0];
+            if s & 0xffc0 == 0xfe80 {
+                2
+            } else if s & 0xfe00 == 0xfc00 {
+                1
+            } else {
+                0
+            }
+        };
+        self.ip6.iter().copied().min_by_key(rank)
     }
 
     /// Sortierung: zuerst nach IP aufsteigend, Geräte ohne IPv4 ans Ende.
@@ -67,6 +98,18 @@ mod tests {
         assert_eq!(d.ident(), "aa:bb:cc:dd:ee:ff");
         d.mac = None;
         assert_eq!(d.ident(), "10.0.0.5");
+    }
+
+    #[test]
+    fn best_ipv6_prefers_global() {
+        let d = Device {
+            ip6: vec!["fe80::1".parse().unwrap(), "fd00::5".parse().unwrap(), "2001:db8::7".parse().unwrap()],
+            ..Default::default()
+        };
+        assert_eq!(d.best_ip6(), Some("2001:db8::7".parse().unwrap()));
+        assert!(d.ipv6_only());
+        let d = Device { ip6: vec!["fe80::1".parse().unwrap(), "fd00::5".parse().unwrap()], ..Default::default() };
+        assert_eq!(d.best_ip6(), Some("fd00::5".parse().unwrap()));
     }
 
     #[test]

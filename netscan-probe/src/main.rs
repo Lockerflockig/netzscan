@@ -73,6 +73,7 @@ fn run() -> Result<(), String> {
         net: cur.net,
         gateway: cur.gateway,
         note: cur.note.clone(),
+        ip6: Vec::new(),
     }));
 
     let targets: Vec<Ipv4Addr> = cur.net.hosts().filter(|ip| *ip != cur.ip && !exclude.contains(ip)).collect();

@@ -6,13 +6,14 @@
 //! ```text
 //! {"type":"net","dev":"wlan0","ip":"192.168.178.20",...}
 //! {"type":"host","ip":"192.168.178.1","mac":"3c:a6:2f:00:11:22","rtt_ms":1.4}
+//! {"type":"host6","ip6":"fe80::3ea6:2fff:fe00:1122","mac":"3c:a6:2f:00:11:22"}
 //! {"type":"done","skipped":0,"gateway_mac":"3c:a6:2f:00:11:22"}
 //! ```
 //!
 //! Auf stdin nimmt der Probe optional eine JSON-Liste von IPv4-Adressen entgegen, die er
 //! **nicht** scannen soll. Er prüft jede Adresse streng (siehe [`MAX_EXCLUDE`]).
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,9 @@ pub struct NetInfo {
     /// Hinweis für die Anzeige, z. B. dass ein großes Netz verkleinert wurde. Sonst leer.
     #[serde(default)]
     pub note: String,
+    /// Eigene IPv6-Adressen auf dieser Schnittstelle.
+    #[serde(default)]
+    pub ip6: Vec<Ipv6Addr>,
 }
 
 /// Ein Gerät, das auf die ARP-Anfrage geantwortet hat.
@@ -48,12 +52,21 @@ pub struct Host4 {
     pub rtt_ms: Option<f32>,
 }
 
+/// Ein Gerät, das auf das IPv6-Echo an alle Knoten (ff02::1) geantwortet hat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Host6 {
+    pub ip6: Ipv6Addr,
+    /// Absender-MAC des Antwortpakets, kleingeschrieben mit Doppelpunkten.
+    pub mac: String,
+}
+
 /// Ein Ereignis = eine Zeile auf stdout des Probe.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ProbeEvent {
     Net(NetInfo),
     Host(Host4),
+    Host6(Host6),
     Done {
         /// Anzahl der ausgeschlossenen (nicht gescannten) Adressen.
         skipped: usize,
@@ -84,6 +97,10 @@ mod tests {
         let line = host.to_line();
         assert!(line.starts_with(r#"{"type":"host","ip":"10.0.0.7""#), "{line}");
         assert_eq!(serde_json::from_str::<ProbeEvent>(&line).unwrap(), host);
+
+        let h6 = ProbeEvent::Host6(Host6 { ip6: "fe80::1".parse().unwrap(), mac: "aa:bb:cc:dd:ee:ff".into() });
+        assert_eq!(h6.to_line(), r#"{"type":"host6","ip6":"fe80::1","mac":"aa:bb:cc:dd:ee:ff"}"#);
+        assert_eq!(serde_json::from_str::<ProbeEvent>(&h6.to_line()).unwrap(), h6);
 
         let err = ProbeEvent::Error { msg: "x".into() };
         assert_eq!(err.to_line(), r#"{"type":"error","msg":"x"}"#);

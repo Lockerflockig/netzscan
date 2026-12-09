@@ -56,6 +56,9 @@ pub struct ScanArgs {
     /// Print JSON instead of a table
     #[arg(long)]
     pub json: bool,
+    /// Do not look up device names (faster)
+    #[arg(long)]
+    pub no_names: bool,
 }
 
 #[derive(Debug, Subcommand)]

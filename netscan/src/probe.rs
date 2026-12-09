@@ -2,13 +2,14 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::Ipv4Addr;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use common::protocol::{Host4, NetInfo, ProbeEvent};
+use common::protocol::{Host4, Host6, NetInfo, ProbeEvent};
 
 /// Pfad zum Probe; der Installer trägt ihn beim Bauen ein (`NETSCAN_PROBE_PATH`).
 pub const PROBE_PATH: &str = match option_env!("NETSCAN_PROBE_PATH") {
@@ -33,12 +34,16 @@ fn probe_path() -> PathBuf {
 pub struct ProbeResult {
     pub info: NetInfo,
     pub hosts: Vec<Host4>,
+    pub hosts6: Vec<Host6>,
     pub skipped: usize,
     pub gateway_mac: Option<String>,
+    /// `false`, wenn der Scan vorzeitig abgebrochen wurde (`find --first`).
+    pub complete: bool,
 }
 
-/// Führt einen Scan aus. `on_event` wird für jedes Ereignis sofort aufgerufen (für Live-Anzeige).
-pub fn run(exclude: &[Ipv4Addr], mut on_event: impl FnMut(&ProbeEvent)) -> Result<ProbeResult> {
+/// Führt einen Scan aus. `on_event` wird für jedes Ereignis sofort aufgerufen (für Live-Anzeige);
+/// gibt es `ControlFlow::Break` zurück, wird der Probe beendet und das Teilergebnis geliefert.
+pub fn run(exclude: &[Ipv4Addr], mut on_event: impl FnMut(&ProbeEvent) -> ControlFlow<()>) -> Result<ProbeResult> {
     let path = probe_path();
     let mut child = Command::new(&path)
         .stdin(Stdio::piped())
@@ -75,7 +80,8 @@ pub fn run(exclude: &[Ipv4Addr], mut on_event: impl FnMut(&ProbeEvent)) -> Resul
     });
 
     let deadline = Instant::now() + TIMEOUT;
-    let (mut info, mut hosts, mut done) = (None, Vec::new(), None);
+    let (mut info, mut hosts, mut hosts6, mut done) = (None, Vec::new(), Vec::new(), None);
+    let mut stopped = false;
     let result: Result<()> = loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let line = match rx.recv_timeout(left) {
@@ -90,15 +96,20 @@ pub fn run(exclude: &[Ipv4Addr], mut on_event: impl FnMut(&ProbeEvent)) -> Resul
         let Ok(ev) = serde_json::from_str::<ProbeEvent>(&line) else {
             break Err(anyhow!("unexpected output from netscan-probe: {line}"));
         };
-        on_event(&ev);
+        let flow = on_event(&ev);
         match ev {
             ProbeEvent::Net(n) => info = Some(n),
             ProbeEvent::Host(h) => hosts.push(h),
+            ProbeEvent::Host6(h) => hosts6.push(h),
             ProbeEvent::Done { skipped, gateway_mac } => done = Some((skipped, gateway_mac)),
             ProbeEvent::Error { msg } => break Err(anyhow!(msg)),
         }
+        if flow.is_break() && info.is_some() {
+            stopped = true;
+            break Ok(());
+        }
     };
-    if result.is_err() {
+    if result.is_err() || stopped {
         let _ = child.kill();
     }
     let output = child.wait_with_output()?;
@@ -111,6 +122,10 @@ pub fn run(exclude: &[Ipv4Addr], mut on_event: impl FnMut(&ProbeEvent)) -> Resul
             if stderr.trim().is_empty() { String::new() } else { format!(": {}", stderr.trim()) }
         );
     };
+    if stopped {
+        let gateway_mac = info.gateway.and_then(common::netinfo::arp_cache_mac);
+        return Ok(ProbeResult { info, hosts, hosts6, skipped: 0, gateway_mac, complete: false });
+    }
     let (skipped, gateway_mac) = done.ok_or_else(|| anyhow!("netscan-probe stopped before finishing"))?;
-    Ok(ProbeResult { info, hosts, skipped, gateway_mac })
+    Ok(ProbeResult { info, hosts, hosts6, skipped, gateway_mac, complete: true })
 }

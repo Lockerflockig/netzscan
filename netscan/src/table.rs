@@ -50,13 +50,28 @@ pub fn render(snap: &Snapshot, ignored: Ignored) -> String {
         if d.new {
             n.push("NEW");
         }
+        if d.ipv6_only() {
+            n.push("IPv6 only");
+        }
+        if d.offline {
+            n.push("offline");
+        }
         if d.ignored && ignored == Ignored::Mark {
             n.push("ignored");
         }
         n.join(", ")
     };
     let wv = rows.iter().map(|d| vendor(d).chars().count()).max().unwrap_or(0).clamp(6, 30);
-    let wn = rows.iter().map(|d| clean(&d.name).chars().count()).max().unwrap_or(0).clamp(4, 30);
+    let wn = rows.iter().map(|d| clean(d.label()).chars().count()).max().unwrap_or(0).clamp(4, 30);
+    let ip6 = |d: &Device| -> String {
+        match (d.best_ip6(), d.ip6.len()) {
+            (None, _) => String::new(),
+            (Some(a), 1) => a.to_string(),
+            (Some(a), n) => format!("{a} +{}", n - 1),
+        }
+    };
+    let w6 = rows.iter().map(|d| ip6(d).chars().count()).max().unwrap_or(0).min(42);
+    let col6 = |text: &str| if w6 == 0 { String::new() } else { format!(" {:<w6$}", cut(text, w6)) };
 
     let label =
         if snap.label == snap.net { snap.net.clone() } else { format!("{} ({})", clean(&snap.label), snap.net) };
@@ -90,10 +105,18 @@ pub fn render(snap: &Snapshot, ignored: Ignored) -> String {
     }
     out.push(String::new());
     out.push(format!(
-        "{}{:<15} {:<17} {:<wv$} {:<wn$} {:>7} Note{}",
-        s.bold, "IP", "MAC", "Vendor", "Name", "ms", s.reset
+        "{}{:<15} {:<17}{} {:<wv$} {:<wn$} {:>7} Note{}",
+        s.bold,
+        "IP",
+        "MAC",
+        col6("IPv6"),
+        "Vendor",
+        "Name",
+        "ms",
+        s.reset
     ));
-    out.push(format!("{}{}{}", s.dim, "─".repeat(15 + 1 + 17 + 1 + wv + 1 + wn + 1 + 7 + 1 + 16), s.reset));
+    let line_len = 15 + 1 + 17 + if w6 > 0 { w6 + 1 } else { 0 } + 1 + wv + 1 + wn + 1 + 7 + 1 + 16;
+    out.push(format!("{}{}{}", s.dim, "─".repeat(line_len), s.reset));
     if rows.is_empty() {
         out.push(format!("{}(no devices to show){}", s.dim, s.reset));
     }
@@ -109,10 +132,11 @@ pub fn render(snap: &Snapshot, ignored: Ignored) -> String {
         let ip = d.ip.map(|i| i.to_string()).unwrap_or_else(|| "-".into());
         let ms = d.rtt_ms.map(|m| format!("{m:.2}")).unwrap_or_default();
         out.push(format!(
-            "{color}{ip:<15} {:<17} {:<wv$} {:<wn$} {ms:>7} {n}{}",
+            "{color}{ip:<15} {:<17}{} {:<wv$} {:<wn$} {ms:>7} {n}{}",
             d.mac.as_deref().unwrap_or("-"),
+            col6(&ip6(d)),
             cut(&vendor(d), wv),
-            cut(&clean(&d.name), wn),
+            cut(&clean(d.label()), wn),
             if color.is_empty() { "" } else { s.reset },
         ));
     }
@@ -212,7 +236,7 @@ pub fn short_vendor(v: &str) -> String {
 
 /// Speichert Geräte als CSV (Semikolon, wie die Python-Version).
 pub fn export_csv(devices: &[Device], path: &Path) -> Result<()> {
-    let mut out = String::from("IP;MAC;IPv6;Vendor;Name;ms;Note;First seen\n");
+    let mut out = String::from("IP;MAC;IPv6;Vendor;Name;Alias;ms;Note;First seen\n");
     for d in devices {
         let mut note = Vec::new();
         if d.own {
@@ -227,12 +251,16 @@ pub fn export_csv(devices: &[Device], path: &Path) -> Result<()> {
         if d.ignored {
             note.push("ignored");
         }
+        if d.offline {
+            note.push("offline");
+        }
         let fields = [
             d.ip.map(|i| i.to_string()).unwrap_or_default(),
             d.mac.clone().unwrap_or_default(),
             d.ip6.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "),
             csv_cell(&d.vendor),
             csv_cell(&d.name),
+            csv_cell(&d.alias),
             d.rtt_ms.map(|m| format!("{m:.2}")).unwrap_or_default(),
             note.join(", "),
             d.first_seen.clone(),

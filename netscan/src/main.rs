@@ -7,6 +7,8 @@ mod cli;
 mod commands;
 mod device;
 mod history;
+mod migrate;
+mod names;
 mod probe;
 mod sanitize;
 mod scan;

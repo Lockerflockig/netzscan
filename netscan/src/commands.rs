@@ -11,10 +11,34 @@ use crate::sanitize::clean;
 use crate::scan;
 use crate::store;
 use crate::table::{self, Ignored};
-use crate::ui::style;
+use crate::ui::{self, style};
+
+/// Scan mit Statuszeile auf stderr.
+pub fn run_scan(opts: &scan::Options) -> Result<scan::Outcome> {
+    ui::status("Scanning …");
+    let mut found = 0usize;
+    let res = scan::run(opts, |p| {
+        match p {
+            scan::Progress::Probe(common::protocol::ProbeEvent::Host(_)) => {
+                found += 1;
+                ui::status(&format!("Scanning … {found} found"));
+            }
+            scan::Progress::Names(n) => ui::status(&format!("Looking up names of {n} devices …")),
+            _ => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    ui::status("");
+    let out = res?;
+    if let Some(msg) = &out.migrated {
+        let s = style();
+        eprintln!("{}{msg}{}", s.yellow, s.reset);
+    }
+    Ok(out)
+}
 
 pub fn scan(args: &ScanArgs) -> Result<()> {
-    let out = scan::run(args.all)?;
+    let out = run_scan(&scan::Options { all: args.all, names: !args.no_names, ..Default::default() })?;
     let mode = if args.all { Ignored::Mark } else { Ignored::Hide };
     if let Some(path) = &args.csv {
         table::export_csv(&out.snapshot.devices, path)?;
@@ -59,7 +83,7 @@ pub fn ignore(cmd: &IgnoreCmd) -> Result<()> {
             bail!("use either --all-current or IP/MAC addresses, not both")
         }
         IgnoreCmd::Add { all_current: true, .. } => {
-            let out = scan::run(true)?;
+            let out = run_scan(&scan::Options { all: true, ..Default::default() })?;
             let mut st = store::open(&out.snapshot.network_id)?;
             let mut added = 0;
             for d in &out.snapshot.devices {
