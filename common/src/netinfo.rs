@@ -5,7 +5,7 @@
 
 use std::ffi::CStr;
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::Net4;
 
@@ -95,6 +95,34 @@ pub fn ipv4_of(dev: &str) -> Option<(Ipv4Addr, u8)> {
             };
             found = Some((ip, prefix));
             break;
+        }
+        libc::freeifaddrs(list);
+    }
+    found
+}
+
+/// Alle IPv6-Adressen einer Schnittstelle mit Scope-ID (für link-lokale Adressen nötig).
+pub fn ipv6_of(dev: &str) -> Vec<(Ipv6Addr, u32)> {
+    let mut found = Vec::new();
+    // SAFETY: wie bei ipv4_of; AF_INET6-Adressen sind sockaddr_in6.
+    unsafe {
+        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut list) != 0 {
+            return found;
+        }
+        let mut cur = list;
+        while !cur.is_null() {
+            let ifa = &*cur;
+            cur = ifa.ifa_next;
+            if ifa.ifa_addr.is_null()
+                || ifa.ifa_name.is_null()
+                || i32::from((*ifa.ifa_addr).sa_family) != libc::AF_INET6
+                || CStr::from_ptr(ifa.ifa_name).to_bytes() != dev.as_bytes()
+            {
+                continue;
+            }
+            let sin6 = &*(ifa.ifa_addr as *const libc::sockaddr_in6);
+            found.push((Ipv6Addr::from(sin6.sin6_addr.s6_addr), sin6.sin6_scope_id));
         }
         libc::freeifaddrs(list);
     }
