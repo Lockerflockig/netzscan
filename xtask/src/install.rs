@@ -252,7 +252,11 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
             if ctx.confirm("Remove it?", true) {
                 for p in &stale {
                     if m.root_files.contains(p) {
-                        ctx.run_root(&["rm", "-f", &p.to_string_lossy()])?;
+                        if sys::is_netscan_root_file(p) {
+                            ctx.run_root(&["rm", "-f", &p.to_string_lossy()])?;
+                        } else {
+                            println!("  ! skipped {} – not a netscan file (install.json changed?)", p.display());
+                        }
                     } else if ctx.dry_run {
                         println!("  (dry run) remove {}", p.display());
                     } else {
@@ -316,14 +320,26 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
         ctx.write_user_file(&lay.desktop, entry.as_bytes(), 0o644)?;
         m.add_user_file(lay.desktop.clone());
     } else {
-        let tmp = std::env::temp_dir().join(format!("netscan-{}.desktop", std::process::id()));
-        if !ctx.dry_run {
-            fs::write(&tmp, &entry)?;
+        let desk_s = lay.desktop.to_string_lossy().to_string();
+        let root_install =
+            |src: &str| ctx.run_root(&["install", "-D", "-m", "0644", "-o", "root", "-g", "root", src, &desk_s]);
+        if ctx.dry_run {
+            root_install("<private temp folder>/netscan.desktop")?;
+        } else {
+            // Zwischendatei in einem eigenen 0700-Ordner, neu angelegt (create_new): niemand sonst
+            // kann sie vorher anlegen oder vor dem `sudo install` austauschen.
+            let dir = sys::private_temp_dir()?;
+            let tmp = dir.join("netscan.desktop");
+            let res = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, entry.as_bytes()))
+                .with_context(|| format!("cannot write {}", tmp.display()))
+                .and_then(|()| root_install(&tmp.to_string_lossy()));
+            fs::remove_dir_all(&dir).ok();
+            res?;
         }
-        let (tmp_s, desk_s) = (tmp.to_string_lossy().to_string(), lay.desktop.to_string_lossy().to_string());
-        let res = ctx.run_root(&["install", "-D", "-m", "0644", "-o", "root", "-g", "root", &tmp_s, &desk_s]);
-        fs::remove_file(&tmp).ok();
-        res?;
         m.add_root_file(lay.desktop.clone());
     }
     m.desktop = Some(lay.desktop.clone());
@@ -392,16 +408,27 @@ pub fn uninstall(ctx: &Ctx) -> Result<bool> {
     let Some(m) = Manifest::load(ctx) else {
         bail!("no installation record found ({}) – nothing to do", Manifest::path(ctx).display());
     };
+    // install.json liegt im Home und ist für jedes Programm des Benutzers beschreibbar: als root
+    // wird nur gelöscht, was wie eine netscan-Datei aussieht.
+    let (root_files, foreign): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        m.root_files.iter().partition(|p| sys::is_netscan_root_file(p));
+    let root_dirs: Vec<&PathBuf> = m.root_dirs.iter().filter(|d| sys::is_netscan_root_dir(d, &m.probe)).collect();
     println!("This removes:");
-    for p in m.root_files.iter().chain(&m.user_files) {
+    for p in root_files.iter().copied().chain(&m.user_files) {
         println!("  {}", p.display());
+    }
+    for d in &root_dirs {
+        println!("  {}/ (if empty)", d.display());
+    }
+    for p in &foreign {
+        println!("  ! skipped {} – not a netscan file (install.json changed?)", p.display());
     }
     if !ctx.confirm("Continue?", true) {
         println!("Cancelled.");
         return Ok(false);
     }
-    if !m.root_files.is_empty() {
-        let strs: Vec<String> = m.root_files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+    if !root_files.is_empty() {
+        let strs: Vec<String> = root_files.iter().map(|p| p.to_string_lossy().to_string()).collect();
         let mut cmd = vec!["rm", "-f"];
         cmd.extend(strs.iter().map(String::as_str));
         ctx.run_root(&cmd)?;
@@ -413,7 +440,7 @@ pub fn uninstall(ctx: &Ctx) -> Result<bool> {
             println!("  removed {}", p.display());
         }
     }
-    for d in m.root_dirs.iter().rev() {
+    for d in root_dirs.iter().rev() {
         if d.exists() && fs::read_dir(d).is_ok_and(|mut r| r.next().is_none()) {
             ctx.run_root(&["rmdir", &d.to_string_lossy()])?;
         }

@@ -151,12 +151,11 @@ impl App {
                 h.gateway = info.gateway;
                 h.note = info.note;
             }
-            Msg::Host(mut d) => {
+            Msg::Host(d) => {
                 if let Some(Scanning::Probe { found }) = &mut self.scanning {
                     *found += 1;
                 }
                 if self.live {
-                    d.gateway = d.ip.is_some() && d.ip == self.header.gateway;
                     match self.devices.iter_mut().find(|x| x.ident() == d.ident()) {
                         Some(x) => *x = d,
                         None => self.devices.push(d),

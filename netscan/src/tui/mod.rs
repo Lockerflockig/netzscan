@@ -62,10 +62,14 @@ fn start_scan(tx: Sender<Msg>) {
     thread::spawn(move || {
         let vendors = Vendors::load_system();
         let (known, first) = scan::known_devices();
+        let mut gateway = None;
         let res = scan::run(&scan::Options::default(), |p| {
             let msg = match p {
-                Progress::Probe(ProbeEvent::Net(info)) => Msg::Net(info.clone()),
-                Progress::Probe(ProbeEvent::Host(h)) => Msg::Host(scan::preview(h, &vendors, &known, first)),
+                Progress::Probe(ProbeEvent::Net(info)) => {
+                    gateway = info.gateway;
+                    Msg::Net(info.clone())
+                }
+                Progress::Probe(ProbeEvent::Host(h)) => Msg::Host(scan::preview(h, &vendors, &known, first, gateway)),
                 Progress::Names(n) => Msg::Names(n),
                 Progress::Probe(_) => return ControlFlow::Continue(()),
             };

@@ -220,6 +220,16 @@ impl Filter {
         self.terms.iter().any(|t| !t.negate && t.cond == Cond::Is(Flag::Ignored))
     }
 
+    /// Darf `find --first/--count` schon während des Scans abbrechen?
+    ///
+    /// Geprüft wird dann ein vorläufiges Gerät ([`crate::scan::preview`]): ohne Namen und ohne
+    /// IPv6-Adressen. Kriterien, die genau davon abhängen, würden dort anders ausfallen als im
+    /// fertigen Ergebnis – verneint sogar fälschlich als Treffer (`-is:ipv6` passt auf jede
+    /// Vorschau). Gesuchte Offline-Geräte antworten nie, auch dann muss der Scan zu Ende laufen.
+    pub fn allows_early_stop(&self) -> bool {
+        !self.needs_names() && !self.wants_offline() && !self.terms.iter().any(|t| t.cond == Cond::Is(Flag::Ipv6))
+    }
+
     pub fn matches(&self, d: &Device) -> bool {
         self.terms.iter().all(|t| t.negate != cond_matches(&t.cond, d))
     }
@@ -325,6 +335,10 @@ mod tests {
     fn helpers() {
         assert!(f("pi").needs_names() && !f("vendor:x").needs_names());
         assert!(f("is:offline").wants_offline() && !f("-is:offline").wants_offline());
+        assert!(f("vendor:avm -is:gateway").allows_early_stop() && f("mac:b8:27:eb").allows_early_stop());
+        assert!(!f("pi").allows_early_stop(), "braucht Namen");
+        assert!(!f("vendor:x -is:ipv6").allows_early_stop(), "IPv6 fehlt in der Vorschau");
+        assert!(!f("is:offline").allows_early_stop());
         assert!(f("").is_empty());
         assert_eq!(Filter::parse(&["vendor:a  ip:10.0.0.1", "x"]).unwrap().terms.len(), 3);
     }

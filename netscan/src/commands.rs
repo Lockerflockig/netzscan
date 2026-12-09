@@ -176,11 +176,12 @@ pub fn alias(cmd: &AliasCmd) -> Result<()> {
             if name.is_empty() {
                 bail!("the name must not be empty (remove a name with: netscan alias rm {target})");
             }
-            if target.parse::<Ipv4Addr>().is_err() && normalize_mac(target).is_none() {
-                bail!("{target} is neither an IP nor a MAC address");
-            }
+            // Ziel: MAC, IP oder bisheriger Alias (find_key kennt alle drei).
             let Some(key) = find_key(&st.data, target) else {
-                bail!("{target} is unknown on this network – run 'netscan scan' first or use the MAC address");
+                bail!(
+                    "{target} is unknown on this network (no MAC, no scanned IP, no own name) – run 'netscan scan' \
+                     first or use the MAC address"
+                );
             };
             let rec = st.data.devices.entry(key.clone()).or_insert_with(|| store::Record {
                 first_seen: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
@@ -444,4 +445,27 @@ pub fn history(cmd: Option<&HistoryCmd>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_key_accepts_mac_ip_and_alias() {
+        let mut st = store::NetworkStore::default();
+        st.devices.insert(
+            "b8:27:eb:00:00:20".into(),
+            store::Record {
+                ip: Some(Ipv4Addr::new(192, 168, 1, 20)),
+                alias: Some("Drucker Flur".into()),
+                ..Default::default()
+            },
+        );
+        let key = Some("b8:27:eb:00:00:20".to_string());
+        assert_eq!(find_key(&st, "B8-27-EB-00-00-20"), key);
+        assert_eq!(find_key(&st, "192.168.1.20"), key);
+        assert_eq!(find_key(&st, "drucker flur"), key, "Alias, Groß-/Kleinschreibung egal");
+        assert_eq!(find_key(&st, "Keller"), None);
+    }
 }

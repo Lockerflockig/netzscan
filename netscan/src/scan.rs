@@ -133,7 +133,7 @@ fn finish(
     let vendors = Vendors::load_system();
     let id = store::network_id(res.gateway_mac.as_deref(), &res.info.net);
     let mut st = store::open(&id)?;
-    let migrated =
+    let migration =
         if opts.update_store && st.data.devices.is_empty() { migrate::auto(&mut st.data, &res.info.net) } else { None };
     let first_scan = st.data.devices.is_empty();
     let now = chrono::Local::now();
@@ -188,7 +188,12 @@ fn finish(
     if opts.update_store {
         st.data.last_scan = stamp;
         st.save()?;
+        // Alte Python-Dateien erst als übernommen markieren, wenn der neue Speicher sicher steht.
+        if let Some(set) = migration.as_ref().and_then(|m| m.imported.as_ref()) {
+            migrate::mark_done(set);
+        }
     }
+    let migrated = migration.map(|m| m.message);
 
     let snapshot = Snapshot {
         time: now.format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -225,12 +230,21 @@ pub fn known_devices() -> (BTreeMap<String, Record>, bool) {
 }
 
 /// Vorläufiges Gerät aus einem einzelnen ARP-Treffer, solange der Scan noch läuft
-/// (Live-Anzeige, früher Abbruch bei `find --first`).
-pub fn preview(h: &Host4, vendors: &Vendors, known: &BTreeMap<String, Record>, first_scan: bool) -> Device {
+/// (Live-Anzeige, früher Abbruch bei `find --first`). `gateway` kommt aus dem `net`-Ereignis.
+///
+/// Es fehlen noch Namen und IPv6-Adressen – siehe [`crate::filter::Filter::allows_early_stop`].
+pub fn preview(
+    h: &Host4,
+    vendors: &Vendors,
+    known: &BTreeMap<String, Record>,
+    first_scan: bool,
+    gateway: Option<Ipv4Addr>,
+) -> Device {
     let rec = known.get(&h.mac);
     Device {
         ip: Some(h.ip),
         mac: Some(h.mac.clone()),
+        gateway: Some(h.ip) == gateway,
         vendor: vendors.lookup(&h.mac).unwrap_or_default().to_string(),
         name: rec.map(|r| r.name.clone()).unwrap_or_default(),
         alias: rec.and_then(|r| r.alias.clone()).unwrap_or_default(),

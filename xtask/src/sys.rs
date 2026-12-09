@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -223,6 +223,56 @@ pub fn check_root_dir(p: &Path) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Legt einen privaten Ordner (0700) im Temp-Ordner an.
+///
+/// Eine feste Datei wie `/tmp/netscan-<pid>.desktop` könnte ein anderer Benutzer vorher anlegen und
+/// zwischen Schreiben und `sudo install` austauschen. `mkdir` folgt dagegen keinem Symlink und
+/// schlägt fehl, wenn der Name schon existiert – darin ist nur noch dieser Benutzer (und root).
+pub fn private_temp_dir() -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = std::env::temp_dir();
+    for attempt in 0..100u32 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or_default();
+        let dir = base.join(format!("netscan-install-{}-{nanos:09}-{attempt}", std::process::id()));
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("cannot create {}", dir.display())),
+        }
+    }
+    bail!("cannot create a private folder in {}", base.display())
+}
+
+/// Darf `uninstall` (bzw. `install` beim Ordnerwechsel) diese Datei als root löschen?
+///
+/// Die Liste stammt aus `install.json` im Home – also aus einer Datei, die jedes Programm des
+/// Benutzers ändern kann. Deshalb nur, was netscan selbst anlegt: `…/bin/netscan`,
+/// `…/netscan-probe`, `…/applications/netscan.desktop`, absolut und ohne `..`.
+pub fn is_netscan_root_file(p: &Path) -> bool {
+    if !p.is_absolute() || p.components().any(|c| !matches!(c, Component::RootDir | Component::Normal(_))) {
+        return false;
+    }
+    let parent = p.parent().and_then(Path::file_name).and_then(|n| n.to_str()).unwrap_or_default();
+    match p.file_name().and_then(|n| n.to_str()) {
+        Some("netscan") => parent == "bin",
+        Some("netscan-probe") => true,
+        Some("netscan.desktop") => parent == "applications",
+        _ => false,
+    }
+}
+
+/// Darf `uninstall` diesen (leeren) Ordner als root entfernen? Nur Ordner auf dem Weg zum Probe,
+/// die zu netscan gehören (`…/libexec`, `…/netscan`) – nie z. B. `/var/empty`.
+pub fn is_netscan_root_dir(dir: &Path, probe: &Path) -> bool {
+    is_netscan_root_file(probe)
+        && probe.parent().is_some_and(|pd| pd.starts_with(dir))
+        && dir.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+        && dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| matches!(n, "netscan" | "libexec"))
+}
+
 /// Eine Exec-Zeile für `.desktop`-Dateien: Argument mit Sonderzeichen in "…", Sonderzeichen escapen.
 pub fn desktop_quote(s: &str) -> String {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./+,:@=".contains(c)) {
@@ -298,6 +348,43 @@ mod tests {
         assert_eq!(expand_home("~/.local", h), PathBuf::from("/home/u/.local"));
         assert_eq!(expand_home("~", h), PathBuf::from("/home/u"));
         assert_eq!(expand_home("/opt/netscan", h), PathBuf::from("/opt/netscan"));
+    }
+
+    #[test]
+    fn private_temp_dirs_are_new_and_closed() {
+        let (a, b) = (private_temp_dir().unwrap(), private_temp_dir().unwrap());
+        assert_ne!(a, b);
+        assert_eq!(fs::metadata(&a).unwrap().mode() & 0o777, 0o700);
+        fs::remove_dir(&a).ok();
+        fs::remove_dir(&b).ok();
+    }
+
+    #[test]
+    fn only_netscan_files_are_removed_as_root() {
+        for ok in [
+            "/usr/local/bin/netscan",
+            "/usr/local/libexec/netscan/netscan-probe",
+            "/srv/tools/netscan-probe",
+            "/usr/local/share/applications/netscan.desktop",
+        ] {
+            assert!(is_netscan_root_file(Path::new(ok)), "{ok}");
+        }
+        for bad in [
+            "/etc/sudoers",
+            "/etc/netscan",
+            "netscan-probe",
+            "/usr/local/bin/../../etc/netscan-probe",
+            "/usr/bin/../sbin/netscan",
+            "/usr/local/share/netscan.desktop",
+        ] {
+            assert!(!is_netscan_root_file(Path::new(bad)), "{bad}");
+        }
+        let probe = Path::new("/usr/local/libexec/netscan/netscan-probe");
+        assert!(is_netscan_root_dir(Path::new("/usr/local/libexec/netscan"), probe));
+        assert!(is_netscan_root_dir(Path::new("/usr/local/libexec"), probe));
+        assert!(!is_netscan_root_dir(Path::new("/usr/local"), probe));
+        assert!(!is_netscan_root_dir(Path::new("/var/empty"), Path::new("/var/empty/netscan-probe")));
+        assert!(!is_netscan_root_dir(Path::new("/opt/netscan"), probe), "nicht auf dem Weg zum Probe");
     }
 
     #[test]

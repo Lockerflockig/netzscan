@@ -137,7 +137,7 @@ pub struct WatchArgs {
 pub enum AliasCmd {
     /// Give a device its own name
     Set {
-        #[arg(value_name = "IP|MAC")]
+        #[arg(value_name = "IP|MAC|ALIAS")]
         target: String,
         name: String,
     },
@@ -188,15 +188,17 @@ pub fn protect_negations(args: impl IntoIterator<Item = OsString>) -> Vec<OsStri
 /// `90`, `90s`, `10m`, `1h` → Dauer.
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
     let s = s.trim();
+    let bad = || format!("invalid duration '{s}' (examples: 90s, 10m, 1h)");
     let (num, unit) = s.find(|c: char| !c.is_ascii_digit()).map_or((s, ""), |i| s.split_at(i));
-    let n: u64 = num.parse().map_err(|_| format!("invalid duration '{s}' (examples: 90s, 10m, 1h)"))?;
-    let secs = match unit {
-        "" | "s" => n,
-        "m" | "min" => n * 60,
-        "h" => n * 3600,
-        _ => return Err(format!("invalid duration '{s}' (examples: 90s, 10m, 1h)")),
+    let n: u64 = num.parse().map_err(|_| bad())?;
+    let factor = match unit {
+        "" | "s" => 1,
+        "m" | "min" => 60,
+        "h" => 3600,
+        _ => return Err(bad()),
     };
-    Ok(Duration::from_secs(secs))
+    // checked_mul: riesige Werte wären sonst ein Absturz (Debug) bzw. still falsch (Release).
+    n.checked_mul(factor).map(Duration::from_secs).ok_or_else(bad)
 }
 
 #[derive(Debug, Subcommand)]
@@ -266,6 +268,7 @@ mod tests {
         assert_eq!(parse_duration("10m").unwrap(), Duration::from_secs(600));
         assert_eq!(parse_duration("1h").unwrap(), Duration::from_secs(3600));
         assert!(parse_duration("1d").is_err() && parse_duration("x").is_err());
+        assert!(parse_duration("99999999999999999h").is_err(), "Überlauf ist ein Fehler, kein Absturz");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! `netscan find` und `netscan watch`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::IsTerminal;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
@@ -30,33 +30,55 @@ pub fn load_filter(args: &[String]) -> Result<Filter> {
 pub fn matching(out: &Outcome, f: &Filter, hide_ignored: bool) -> Vec<Device> {
     let mut v: Vec<Device> =
         out.snapshot.devices.iter().chain(if f.wants_offline() { &out.offline[..] } else { &[] }).cloned().collect();
-    v.retain(|d| f.matches(d) && !(hide_ignored && d.ignored && !f.wants_ignored()));
+    v.retain(|d| is_hit(d, f, hide_ignored));
     v
 }
 
+/// Passt das Gerät und wird es gezeigt? (Für die Vorschau während des Scans und das Endergebnis gleich.)
+fn is_hit(d: &Device, f: &Filter, hide_ignored: bool) -> bool {
+    f.matches(d) && !(hide_ignored && d.ignored && !f.wants_ignored())
+}
+
 fn search_once(f: &Filter, args: &FindArgs, limit: Option<usize>) -> Result<(Vec<Device>, Outcome)> {
-    let early_stop = limit.filter(|_| !f.needs_names() && !f.wants_offline());
+    let early_stop = limit.filter(|_| f.allows_early_stop());
     let vendors = if early_stop.is_some() { Vendors::load_system() } else { Vendors::default() };
     let (known, first) = if early_stop.is_some() { scan::known_devices() } else { (BTreeMap::new(), true) };
     let mut hits = 0usize;
+    let mut gateway = None;
+    // MACs in der Reihenfolge der Antworten: „erster Treffer“ = Gerät, das zuerst geantwortet hat.
+    let mut answered: Vec<String> = Vec::new();
     let opts = scan::Options { all: !args.respect_ignore, names: f.needs_names(), update_store: false, history: false };
     let out = run_scan_with(&opts, |p| {
-        if let (Some(n), Progress::Probe(ProbeEvent::Host(h))) = (early_stop, p) {
-            let d = scan::preview(h, &vendors, &known, first);
-            if f.matches(&d) && !(args.respect_ignore && d.ignored) {
-                hits += 1;
-                if hits >= n {
-                    return ControlFlow::Break(());
+        match p {
+            Progress::Probe(ProbeEvent::Net(info)) => gateway = info.gateway,
+            Progress::Probe(ProbeEvent::Host(h)) => {
+                answered.push(h.mac.clone());
+                if let Some(n) = early_stop
+                    && is_hit(&scan::preview(h, &vendors, &known, first, gateway), f, args.respect_ignore)
+                {
+                    hits += 1;
+                    if hits >= n {
+                        return ControlFlow::Break(());
+                    }
                 }
             }
+            _ => {}
         }
         ControlFlow::Continue(())
     })?;
     let mut found = matching(&out, f, args.respect_ignore);
     if let Some(n) = limit {
+        by_answer_order(&mut found, &answered);
         found.truncate(n);
     }
     Ok((found, out))
+}
+
+/// Sortiert Geräte nach der Reihenfolge ihrer ARP-Antworten. Geräte ohne Antwort (der eigene
+/// Rechner, nur per IPv6 gefunden, offline) kommen danach, in ihrer bisherigen Reihenfolge.
+fn by_answer_order(devices: &mut [Device], answered: &[String]) {
+    let pos: HashMap<&str, usize> = answered.iter().enumerate().map(|(i, m)| (m.as_str(), i)).rev().collect();
+    devices.sort_by_key(|d| d.mac.as_deref().and_then(|m| pos.get(m).copied()).unwrap_or(usize::MAX));
 }
 
 /// Ein Feld für `--format`.
@@ -241,5 +263,38 @@ mod tests {
         assert_eq!(render_template("{ip}\\t{name} {ms}", &d), "10.0.0.5\tnas?[2J 1.23");
         assert_eq!(render_template("{nope} {mac} {", &d), "{nope} aa:bb:cc:dd:ee:ff {");
         assert_eq!(render_template("{label}|{note}", &d), "nas?[2J|NEW");
+    }
+
+    /// `find --first vendor:avm -is:gateway`: Der AVM-Router antwortet zuerst und darf den Scan
+    /// nicht beenden, sonst bleibt am Ende kein Treffer übrig.
+    #[test]
+    fn router_preview_does_not_stop_a_search_excluding_the_router() {
+        use common::protocol::Host4;
+        let router = Host4 { ip: "192.168.1.1".parse().unwrap(), mac: "3c:a6:2f:00:00:01".into(), rtt_ms: Some(0.5) };
+        let vendors = Vendors::parse("3CA62F AVM GmbH\n");
+        let f = Filter::parse(&["vendor:avm", "!is:gateway"]).unwrap();
+        assert!(f.allows_early_stop());
+        let d = scan::preview(&router, &vendors, &BTreeMap::new(), true, router.ip.into());
+        assert!(d.gateway && !is_hit(&d, &f, false));
+        let repeater = Host4 { ip: "192.168.1.9".parse().unwrap(), ..router };
+        assert!(is_hit(&scan::preview(&repeater, &vendors, &BTreeMap::new(), true, Some(router.ip)), &f, false));
+    }
+
+    #[test]
+    fn first_means_first_to_answer() {
+        let dev = |ip: &str, mac: Option<&str>| Device {
+            ip: ip.parse().ok(),
+            mac: mac.map(Into::into),
+            ..Default::default()
+        };
+        // So liefert `matching` die Geräte: nach IP sortiert, mit dem eigenen Rechner dazwischen.
+        let mut found = vec![
+            dev("10.0.0.2", Some("aa:00:00:00:00:02")),
+            dev("10.0.0.5", Some("aa:00:00:00:00:05")), // eigener Rechner, keine ARP-Antwort
+            dev("10.0.0.40", Some("aa:00:00:00:00:40")),
+        ];
+        by_answer_order(&mut found, &["aa:00:00:00:00:40".into(), "aa:00:00:00:00:02".into()]);
+        let ips: Vec<String> = found.iter().map(|d| d.ip.unwrap().to_string()).collect();
+        assert_eq!(ips, ["10.0.0.40", "10.0.0.2", "10.0.0.5"]);
     }
 }
