@@ -71,7 +71,7 @@ impl Vendors {
 
         for entry in text.lines() {
 
-            let entry = entry.trim_start();
+            let entry = entry.trim();
 
             if entry.is_empty() || entry.starts_with('#') {
                 continue;
@@ -81,21 +81,22 @@ impl Vendors {
                 continue;
             };
             let vendor = vendor.trim();
-            if oui.len() != 6 || !oui.chars().all(|c| c.is_ascii_hexdigit()){ continue }
+            if oui.len() != 6
+                || !oui.chars().all(|c| c.is_ascii_hexdigit())
+                || vendor.is_empty(){ continue }
 
             map.insert(oui.to_uppercase(), vendor.to_owned());
         }
         Vendors { map }
     }
 
-    /// TODO(du): Sucht den Hersteller zu einer MAC-Adresse.
-    ///
-    /// - Erlaubt sind `b8:27:eb:12:34:56`, `B8:27:EB:12:34:56` und `b8-27-eb-12-34-56`.
-    /// - Trenner entfernen, die ersten 6 Zeichen nehmen, GROSS machen, nachschlagen.
-    /// - Weniger als 6 Zeichen übrig → `None`.
     pub fn lookup(&self, mac: &str) -> Option<&str> {
-        let _ = mac; // ← löschen, sobald du `mac` benutzt
-        None
+        let mac = mac.trim();
+        let mac = mac.replace('-', "")
+            .replace(':', "")
+            .to_ascii_uppercase();
+        let oui = mac.get(..6)?;
+        Some(self.map.get(oui)?.as_str())
     }
 
     /// Anzahl der Einträge. Fertig.
@@ -110,17 +111,11 @@ impl Vendors {
     }
 }
 
-/// TODO(du): Ist das eine zufällige (lokal vergebene) MAC-Adresse?
-///
-/// Handys und Laptops verwenden pro WLAN oft eine erfundene MAC. Man erkennt sie am
-/// zweitniedrigsten Bit (Wert `0x02`) des **ersten** Bytes:
-/// `da:a1:19:…` → `0xda` = `1101 1010` → Bit 0x02 ist gesetzt → zufällig.
-/// `b8:27:eb:…` → `0xb8` = `1011 1000` → nicht gesetzt → echte Hersteller-MAC.
-///
-/// Ungültige Eingaben (leer, keine Hex-Zahl) → `false`.
 pub fn is_random_mac(mac: &str) -> bool {
-    let _ = mac; // ← löschen, sobald du `mac` benutzt
-    false
+    let Some(first_byte) = mac.get(..2) else { return false };
+    let Ok(first_byte) = u8::from_str_radix(first_byte, 16) else {return false};
+    first_byte & 0x02 != 0
+
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
