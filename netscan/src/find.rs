@@ -15,7 +15,6 @@ use crate::filter::Filter;
 use crate::history::{self, Snapshot};
 use crate::sanitize::clean;
 use crate::scan::{self, Outcome, Progress};
-use crate::store::{self, Record};
 use crate::table::{self, Ignored};
 use crate::ui::{self, style};
 use crate::vendor::Vendors;
@@ -25,37 +24,6 @@ use crate::{config, filter};
 pub fn load_filter(args: &[String]) -> Result<Filter> {
     let cfg = config::load()?;
     Ok(Filter::parse(&config::expand(args, &cfg)?)?)
-}
-
-/// Gespeicherte Daten des aktuellen Netzes, ohne sie zu sperren oder anzulegen.
-fn known_devices() -> (BTreeMap<String, Record>, bool) {
-    match store::current_id() {
-        Ok((id, _)) if store::exists(&id) => match store::open(&id) {
-            Ok(s) => (s.data.devices.clone(), false),
-            Err(_) => (BTreeMap::new(), true),
-        },
-        _ => (BTreeMap::new(), true),
-    }
-}
-
-/// Vorläufiges Gerät aus einem einzelnen ARP-Treffer – für den frühen Abbruch bei `--first`.
-fn provisional(
-    h: &common::protocol::Host4,
-    vendors: &Vendors,
-    known: &BTreeMap<String, Record>,
-    first: bool,
-) -> Device {
-    let rec = known.get(&h.mac);
-    Device {
-        ip: Some(h.ip),
-        mac: Some(h.mac.clone()),
-        vendor: vendors.lookup(&h.mac).unwrap_or_default().to_string(),
-        name: rec.map(|r| r.name.clone()).unwrap_or_default(),
-        alias: rec.and_then(|r| r.alias.clone()).unwrap_or_default(),
-        ignored: rec.is_some_and(|r| r.ignored),
-        new: rec.is_none() && !first,
-        ..Default::default()
-    }
 }
 
 /// Alle Geräte eines Scans, die zum Filter passen (bei Bedarf auch bekannte, gerade fehlende).
@@ -69,12 +37,12 @@ pub fn matching(out: &Outcome, f: &Filter, hide_ignored: bool) -> Vec<Device> {
 fn search_once(f: &Filter, args: &FindArgs, limit: Option<usize>) -> Result<(Vec<Device>, Outcome)> {
     let early_stop = limit.filter(|_| !f.needs_names() && !f.wants_offline());
     let vendors = if early_stop.is_some() { Vendors::load_system() } else { Vendors::default() };
-    let (known, first) = if early_stop.is_some() { known_devices() } else { (BTreeMap::new(), true) };
+    let (known, first) = if early_stop.is_some() { scan::known_devices() } else { (BTreeMap::new(), true) };
     let mut hits = 0usize;
     let opts = scan::Options { all: !args.respect_ignore, names: f.needs_names(), update_store: false, history: false };
     let out = run_scan_with(&opts, |p| {
         if let (Some(n), Progress::Probe(ProbeEvent::Host(h))) = (early_stop, p) {
-            let d = provisional(h, &vendors, &known, first);
+            let d = scan::preview(h, &vendors, &known, first);
             if f.matches(&d) && !(args.respect_ignore && d.ignored) {
                 hits += 1;
                 if hits >= n {

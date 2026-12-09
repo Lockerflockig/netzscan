@@ -17,10 +17,12 @@ mod sanitize;
 mod scan;
 mod store;
 mod table;
+mod tui;
 mod ui;
 mod vendor;
 mod wol;
 
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser};
@@ -31,7 +33,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse_from(cli::protect_negations(std::env::args_os()));
     // Ok(true) = Erfolg, Ok(false) = nichts gefunden (Exit-Code 1, ohne Fehlermeldung).
     let result: anyhow::Result<bool> = match &cli.cmd {
-        // Ohne Unterbefehl: scannen. Ab Schritt 7 startet hier im Terminal die TUI.
+        // Ohne Unterbefehl: im Terminal die Oberfläche, sonst (Rohr, Datei) die Tabelle.
+        None if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() => tui::run().map(|()| true),
         None => commands::scan(&ScanArgs::default()).map(|()| true),
         Some(Cmd::Scan(args)) => commands::scan(args).map(|()| true),
         Some(Cmd::Find(args)) => find::find(args),

@@ -29,12 +29,14 @@ case "${1:-shell}" in
   demo)
     echo; echo "== netscan scan =="
     as_tester "netscan scan"
+    echo; echo "== netscan find nas =="
+    as_tester "netscan find nas"
     echo; echo "== netscan history =="
     as_tester "netscan history"
     ;;
   shell)
     echo
-    echo "Shell as user 'tester'. Try: netscan · netscan scan --all · netscan history · cargo test -p netscan vendor"
+    echo "Shell as user 'tester'. Try: netscan (TUI, q quits) · netscan scan --stats · netscan find nas · cargo test -p netscan history"
     echo "Leave with: exit"
     exec su - tester -c "cd $SRC && exec bash -l"
     ;;

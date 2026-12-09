@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use common::netinfo::normalize_mac;
-use common::protocol::ProbeEvent;
+use common::protocol::{Host4, ProbeEvent};
 
 use crate::device::Device;
 use crate::history::{self, Snapshot};
@@ -209,6 +209,39 @@ fn finish(
     Ok(Outcome { snapshot, first_scan, offline, complete: res.complete, duration: started.elapsed(), migrated })
 }
 
+/// Gespeicherte Geräte des aktuellen Netzes (ohne Sperre zu halten, ohne etwas anzulegen)
+/// und ob es der erste Scan dieses Netzes wäre.
+pub fn known_devices() -> (BTreeMap<String, Record>, bool) {
+    match store::current_id() {
+        Ok((id, _)) if store::exists(&id) => match store::open(&id) {
+            Ok(s) => {
+                let first = s.data.devices.is_empty();
+                (s.data.devices.clone(), first)
+            }
+            Err(_) => (BTreeMap::new(), true),
+        },
+        _ => (BTreeMap::new(), true),
+    }
+}
+
+/// Vorläufiges Gerät aus einem einzelnen ARP-Treffer, solange der Scan noch läuft
+/// (Live-Anzeige, früher Abbruch bei `find --first`).
+pub fn preview(h: &Host4, vendors: &Vendors, known: &BTreeMap<String, Record>, first_scan: bool) -> Device {
+    let rec = known.get(&h.mac);
+    Device {
+        ip: Some(h.ip),
+        mac: Some(h.mac.clone()),
+        vendor: vendors.lookup(&h.mac).unwrap_or_default().to_string(),
+        name: rec.map(|r| r.name.clone()).unwrap_or_default(),
+        alias: rec.and_then(|r| r.alias.clone()).unwrap_or_default(),
+        ignored: rec.is_some_and(|r| r.ignored),
+        new: rec.is_none() && !first_scan,
+        first_seen: rec.map(|r| r.first_seen.clone()).unwrap_or_default(),
+        rtt_ms: h.rtt_ms,
+        ..Default::default()
+    }
+}
+
 /// Bekannte Geräte, die nicht in `seen` sind, als Geräte mit `offline = true`.
 pub fn offline_devices(records: &BTreeMap<String, Record>, seen: &HashSet<String>) -> Vec<Device> {
     let mut out: Vec<Device> = records
@@ -231,6 +264,6 @@ pub fn offline_devices(records: &BTreeMap<String, Record>, seen: &HashSet<String
     out
 }
 
-fn hostname() -> String {
+pub fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).unwrap_or_default()
 }

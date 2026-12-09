@@ -30,46 +30,9 @@ pub fn render(snap: &Snapshot, ignored: Ignored) -> String {
         Ignored::Mark => (snap.devices.iter().collect(), 0),
     };
 
-    let vendor = |d: &Device| -> String {
-        if !d.vendor.is_empty() {
-            short_vendor(&clean(&d.vendor))
-        } else if d.mac.as_deref().is_some_and(is_random_mac) {
-            "(random MAC)".into()
-        } else {
-            String::new()
-        }
-    };
-    let note = |d: &Device| -> String {
-        let mut n = Vec::new();
-        if d.own {
-            n.push("this device");
-        }
-        if d.gateway {
-            n.push("router/gateway");
-        }
-        if d.new {
-            n.push("NEW");
-        }
-        if d.ipv6_only() {
-            n.push("IPv6 only");
-        }
-        if d.offline {
-            n.push("offline");
-        }
-        if d.ignored && ignored == Ignored::Mark {
-            n.push("ignored");
-        }
-        n.join(", ")
-    };
+    let mark = ignored == Ignored::Mark;
     let wv = rows.iter().map(|d| vendor(d).chars().count()).max().unwrap_or(0).clamp(6, 30);
     let wn = rows.iter().map(|d| clean(d.label()).chars().count()).max().unwrap_or(0).clamp(4, 30);
-    let ip6 = |d: &Device| -> String {
-        match (d.best_ip6(), d.ip6.len()) {
-            (None, _) => String::new(),
-            (Some(a), 1) => a.to_string(),
-            (Some(a), n) => format!("{a} +{}", n - 1),
-        }
-    };
     let w6 = rows.iter().map(|d| ip6(d).chars().count()).max().unwrap_or(0).min(42);
     let col6 = |text: &str| if w6 == 0 { String::new() } else { format!(" {:<w6$}", cut(text, w6)) };
 
@@ -121,7 +84,7 @@ pub fn render(snap: &Snapshot, ignored: Ignored) -> String {
         out.push(format!("{}(no devices to show){}", s.dim, s.reset));
     }
     for d in rows {
-        let n = note(d);
+        let n = note(d, mark);
         let color = if d.new {
             s.green
         } else if !n.is_empty() {
@@ -141,6 +104,50 @@ pub fn render(snap: &Snapshot, ignored: Ignored) -> String {
         ));
     }
     out.join("\n")
+}
+
+/// Herstellerspalte: Kurzname, bei zufälliger MAC ein Hinweis.
+pub fn vendor(d: &Device) -> String {
+    if !d.vendor.is_empty() {
+        short_vendor(&clean(&d.vendor))
+    } else if d.mac.as_deref().is_some_and(is_random_mac) {
+        "(random MAC)".into()
+    } else {
+        String::new()
+    }
+}
+
+/// IPv6-Spalte: beste Adresse, dazu die Anzahl weiterer.
+pub fn ip6(d: &Device) -> String {
+    match (d.best_ip6(), d.ip6.len()) {
+        (None, _) => String::new(),
+        (Some(a), 1) => a.to_string(),
+        (Some(a), n) => format!("{a} +{}", n - 1),
+    }
+}
+
+/// Hinweisspalte; „ignored“ nur, wenn ignorierte Geräte überhaupt angezeigt werden.
+pub fn note(d: &Device, mark_ignored: bool) -> String {
+    let mut n = Vec::new();
+    if d.own {
+        n.push("this device");
+    }
+    if d.gateway {
+        n.push("router/gateway");
+    }
+    if d.new {
+        n.push("NEW");
+    }
+    if d.ipv6_only() {
+        n.push("IPv6 only");
+    }
+    if d.offline {
+        n.push("offline");
+    }
+    if d.ignored && mark_ignored {
+        n.push("ignored");
+    }
+    n.join(", ")
 }
 
 pub fn cut(s: &str, n: usize) -> String {

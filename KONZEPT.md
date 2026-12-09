@@ -85,7 +85,7 @@ netscan/
 
 ```
 netscan                                   TUI im Terminal, sonst Tabelle (Pipe/Cron)
-netscan scan [--all] [--csv FILE] [--json] [--sort KEY] [FILTER…]
+netscan scan [--all] [--csv FILE] [--json] [--sort KEY] [--stats] [--no-names] [FILTER…]
 netscan find FILTER… [--first | --count N] [--ip-only] [--format TPL]
                      [--wait [--timeout DAUER] | --wait-gone] [--respect-ignore]
 netscan watch [--interval SEK] [FILTER…]  einfache Wiederholung ohne TUI
@@ -94,6 +94,7 @@ netscan alias set IP|MAC NAME | rm IP|MAC | list
 netscan net list | rename NAME            Netze verwalten (Anzeigename)
 netscan history list | show N | compare [A B]
 netscan wol IP|MAC|ALIAS
+netscan migrate [NAME]                    Daten der Python-Version übernehmen
 netscan completions bash|zsh|fish
 ```
 
@@ -132,9 +133,19 @@ Exit-Codes: 0 = OK bzw. gefunden, 1 = nicht gefunden bzw. Fehler, 2 = falsche Be
 | 8 | Filter, `find` (inkl. `--first/--wait`), `watch` | Claude (Filter-Parser evtl. Nutzer) |
 | 9 | Alias, `wol`, `--json`, `--format`, `--stats`, CSV, Completions, Migration der Python-Daten | Claude |
 
-**Stand (2026-12-08):** Schritte 1, 2, 3 und 5 sind umgesetzt; offen sind dort nur die beiden
-Übungsaufgaben. Getestet im Docker-Testnetz: Installer als normaler Benutzer, `check`, Scan über den
-installierten Probe, Ignore-Liste, Skip-Modus, Verlauf, Ordnerwechsel, Deinstallation.
+**Stand (2026-12-09):** Alle Schritte 1–9 sind umgesetzt. Offen sind nur die Übungsaufgaben
+`history::compare` und das `oui.txt`-Format in `vendor.rs`. Getestet im Docker-Testnetz: Installer,
+Scan, Namen (DNS; mDNS und NetBIOS gegen nachgebaute Antworten), Ignore-Liste, Verlauf, alle Filter,
+`find` mit allen Optionen und Exit-Codes, `watch`, Alias, Wake-on-LAN, gespeicherte Filter,
+automatische Migration und die TUI (über ein Pseudo-Terminal). **Nicht getestet:** IPv6 (der Kernel der
+Cloud-Umgebung hat kein IPv6, nur Unit-Tests für Pakete bauen/zerlegen), echtes WLAN/LAN mit vielen
+Geräten, Docker Desktop unter Windows.
+
+Abweichungen vom ursprünglichen Plan:
+- Kein pnet/netlink-Crate: Pakete und Sockets direkt über `libc` (weniger Abhängigkeiten).
+- IPv6 nur per Echo an `ff02::1` (Antworten liefern IP und MAC); NDP-Tabelle wird nicht gelesen.
+- `find` ist rein lesend (speichert weder Geräte noch Verlauf); `watch` speichert Geräte, aber keinen Verlauf.
+- In der TUI wirken `i`/`a` erst, wenn der Scan fertig ist (sonst überschneiden sie sich mit dem Speichern).
 
 Später, optional: Benachrichtigung bei neuem Gerät (nur solange netscan im Vordergrund läuft),
 Port-Check per TCP für ein ausgewähltes Gerät, `--update-oui`.
@@ -209,9 +220,9 @@ Rust selbst: über rustup installieren (Distro-Pakete teils zu alt, z. B. Debian
 
 ## 11. Bibliotheken (Crates)
 
-`clap` (+ `clap_complete`), `serde`, `serde_json`, `toml`, `anyhow`, `ratatui` + `crossterm`,
-`pnet_datalink` / `pnet_packet` (ARP, ICMPv6), `netlink-packet-route` + `netlink-sys`,
-`dns-lookup` (System-Resolver), `csv`.
+Tatsächlich verwendet: `clap` (+ `clap_complete`), `serde`, `serde_json`, `toml`, `anyhow`, `chrono`,
+`libc` (Sockets, `getnameinfo`, Capabilities), `ratatui` (mit `crossterm`). Statt `pnet`, `netlink-*`,
+`dns-lookup` und `csv` kleine eigene Funktionen.
 
 ## 12. Eigene Aufgaben (Nutzer)
 
