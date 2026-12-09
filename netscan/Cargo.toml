@@ -14,3 +14,5 @@ serde_json.workspace = true
 chrono.workspace = true
 clap_complete.workspace = true
 libc.workspace = true
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
+ratatui = "0.30.2"

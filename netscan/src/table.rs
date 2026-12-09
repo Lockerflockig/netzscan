@@ -143,7 +143,7 @@ pub fn render(snap: &Snapshot, ignored: Ignored) -> String {
     out.join("\n")
 }
 
-fn cut(s: &str, n: usize) -> String {
+pub fn cut(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { s.chars().take(n.saturating_sub(1)).chain(['…']).collect() }
 }
 

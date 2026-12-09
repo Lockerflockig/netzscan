@@ -5,7 +5,10 @@
 
 mod cli;
 mod commands;
+mod config;
 mod device;
+mod filter;
+mod find;
 mod history;
 mod migrate;
 mod names;
@@ -16,6 +19,7 @@ mod store;
 mod table;
 mod ui;
 mod vendor;
+mod wol;
 
 use std::process::ExitCode;
 
@@ -24,34 +28,36 @@ use clap::{CommandFactory, Parser};
 use cli::{Cli, Cmd, ScanArgs};
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let result = match &cli.cmd {
+    let cli = Cli::parse_from(cli::protect_negations(std::env::args_os()));
+    // Ok(true) = Erfolg, Ok(false) = nichts gefunden (Exit-Code 1, ohne Fehlermeldung).
+    let result: anyhow::Result<bool> = match &cli.cmd {
         // Ohne Unterbefehl: scannen. Ab Schritt 7 startet hier im Terminal die TUI.
-        None => commands::scan(&ScanArgs::default()),
-        Some(Cmd::Scan(args)) => commands::scan(args),
-        Some(Cmd::Ignore { cmd }) => commands::ignore(cmd),
-        Some(Cmd::Net { cmd }) => commands::net(cmd),
-        Some(Cmd::History { cmd }) => commands::history(cmd.as_ref()),
+        None => commands::scan(&ScanArgs::default()).map(|()| true),
+        Some(Cmd::Scan(args)) => commands::scan(args).map(|()| true),
+        Some(Cmd::Find(args)) => find::find(args),
+        Some(Cmd::Watch(args)) => find::watch(args).map(|()| true),
+        Some(Cmd::Ignore { cmd }) => commands::ignore(cmd).map(|()| true),
+        Some(Cmd::Alias { cmd }) => commands::alias(cmd).map(|()| true),
+        Some(Cmd::Net { cmd }) => commands::net(cmd).map(|()| true),
+        Some(Cmd::History { cmd }) => commands::history(cmd.as_ref()).map(|()| true),
+        Some(Cmd::Wol { target }) => commands::wol(target).map(|()| true),
+        Some(Cmd::Migrate { name }) => migrate::command(name.as_deref()).map(|()| true),
         Some(Cmd::Completions { shell }) => {
             // Erst in einen Puffer: so führt ein geschlossenes Rohr (`| head`) nicht zum Absturz.
             let mut buf = Vec::new();
             clap_complete::generate(*shell, &mut Cli::command(), "netscan", &mut buf);
             std::io::Write::write_all(&mut std::io::stdout(), &buf).ok();
-            Ok(())
+            Ok(true)
         }
-        Some(Cmd::Find { .. }) | Some(Cmd::Watch) => not_yet(8),
-        Some(Cmd::Alias) | Some(Cmd::Wol) => not_yet(9),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(e) => {
             let s = ui::style();
             eprintln!("{}{e:#}{}", s.red, s.reset);
-            ExitCode::FAILURE
+            // Exit-Codes: 0 = OK/gefunden, 1 = nicht gefunden/Fehler, 2 = falsche Bedienung.
+            if e.downcast_ref::<filter::UsageError>().is_some() { ExitCode::from(2) } else { ExitCode::FAILURE }
         }
     }
-}
-
-fn not_yet(step: u8) -> anyhow::Result<()> {
-    anyhow::bail!("not implemented yet (step {step} in KONZEPT.md)")
 }

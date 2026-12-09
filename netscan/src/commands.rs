@@ -1,32 +1,42 @@
 //! Die Unterbefehle.
 
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+use std::ops::ControlFlow;
 
 use anyhow::{Result, bail};
 use common::netinfo::normalize_mac;
+use common::protocol::ProbeEvent;
 
-use crate::cli::{HistoryCmd, IgnoreCmd, NetCmd, ScanArgs};
+use crate::cli::{AliasCmd, HistoryCmd, IgnoreCmd, NetCmd, ScanArgs};
+use crate::device::{Device, sort_devices};
+use crate::find;
 use crate::history;
 use crate::sanitize::clean;
 use crate::scan;
 use crate::store;
 use crate::table::{self, Ignored};
 use crate::ui::{self, style};
+use crate::vendor::is_random_mac;
+use crate::wol;
 
-/// Scan mit Statuszeile auf stderr.
-pub fn run_scan(opts: &scan::Options) -> Result<scan::Outcome> {
+/// Scan mit Statuszeile auf stderr; `extra` sieht jeden Fortschritt und kann abbrechen.
+pub fn run_scan_with(
+    opts: &scan::Options,
+    mut extra: impl FnMut(&scan::Progress) -> ControlFlow<()>,
+) -> Result<scan::Outcome> {
     ui::status("Scanning …");
     let mut found = 0usize;
     let res = scan::run(opts, |p| {
-        match p {
-            scan::Progress::Probe(common::protocol::ProbeEvent::Host(_)) => {
+        match &p {
+            scan::Progress::Probe(ProbeEvent::Host(_)) => {
                 found += 1;
                 ui::status(&format!("Scanning … {found} found"));
             }
             scan::Progress::Names(n) => ui::status(&format!("Looking up names of {n} devices …")),
             _ => {}
         }
-        std::ops::ControlFlow::Continue(())
+        extra(&p)
     });
     ui::status("");
     let out = res?;
@@ -38,25 +48,97 @@ pub fn run_scan(opts: &scan::Options) -> Result<scan::Outcome> {
 }
 
 pub fn scan(args: &ScanArgs) -> Result<()> {
-    let out = run_scan(&scan::Options { all: args.all, names: !args.no_names, ..Default::default() })?;
-    let mode = if args.all { Ignored::Mark } else { Ignored::Hide };
+    let f = find::load_filter(&args.filter)?;
+    let opts = scan::Options { all: args.all, names: !args.no_names, ..Default::default() };
+    let out = run_scan_with(&opts, |_| ControlFlow::Continue(()))?;
+    let mode = if args.all || f.wants_ignored() { Ignored::Mark } else { Ignored::Hide };
+    let mut snap = out.snapshot.clone();
+    if !f.is_empty() {
+        snap.devices = find::matching(&out, &f, false);
+    }
+    sort_devices(&mut snap.devices, args.sort);
     if let Some(path) = &args.csv {
-        table::export_csv(&out.snapshot.devices, path)?;
+        table::export_csv(&snap.devices, path)?;
     }
     if args.json {
-        let mut snap = out.snapshot.clone();
         if mode == Ignored::Hide {
             snap.devices.retain(|d| !d.ignored);
         }
         println!("{}", serde_json::to_string_pretty(&snap)?);
-    } else {
-        println!("{}", table::render(&out.snapshot, mode));
-        if out.first_scan {
-            let s = style();
-            println!("\n{}First scan of this network – from now on new devices are marked NEW.{}", s.dim, s.reset);
-        }
+        return Ok(());
+    }
+    println!("{}", table::render(&snap, mode));
+    let s = style();
+    if !f.is_empty() {
+        println!("{}Filter: {}{}", s.dim, clean(&f.source), s.reset);
+    }
+    if args.stats {
+        println!("\n{}", stats(&out));
+    }
+    if out.first_scan {
+        println!("\n{}First scan of this network – from now on new devices are marked NEW.{}", s.dim, s.reset);
     }
     Ok(())
+}
+
+/// Kurze Statistik für `scan --stats`.
+fn stats(out: &scan::Outcome) -> String {
+    let d = &out.snapshot.devices;
+    let count = |f: &dyn Fn(&&Device) -> bool| d.iter().filter(f).count();
+    let mut vendors: BTreeMap<String, usize> = BTreeMap::new();
+    for dev in d.iter().filter(|x| !x.vendor.is_empty()) {
+        *vendors.entry(table::short_vendor(&clean(&dev.vendor))).or_default() += 1;
+    }
+    let mut top: Vec<(String, usize)> = vendors.into_iter().collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let top: Vec<String> = top.iter().take(5).map(|(v, n)| format!("{v} {n}")).collect();
+    let rtts: Vec<f32> = d.iter().filter_map(|x| x.rtt_ms).collect();
+    let avg = if rtts.is_empty() { 0.0 } else { rtts.iter().sum::<f32>() / rtts.len() as f32 };
+    let s = style();
+    [
+        format!("{}Statistics{}", s.bold, s.reset),
+        format!(
+            "  devices {} · new {} · ignored {} · known but offline {}",
+            d.len(),
+            count(&|x| x.new),
+            count(&|x| x.ignored),
+            out.offline.len()
+        ),
+        format!(
+            "  with name {} · with IPv6 {} · IPv6 only {} · random MAC {}",
+            count(&|x| !x.label().is_empty()),
+            count(&|x| !x.ip6.is_empty()),
+            count(&|x| x.ipv6_only()),
+            count(&|x| x.mac.as_deref().is_some_and(is_random_mac))
+        ),
+        format!("  vendors: {}", if top.is_empty() { "-".to_string() } else { top.join(", ") }),
+        format!("  average response {avg:.2} ms · scan took {:.1} s", out.duration.as_secs_f32()),
+    ]
+    .join("\n")
+}
+
+/// Unterschiede zweier Scans ausgeben (Verlauf und `watch`).
+pub fn print_diff(diff: &history::Diff) {
+    let s = style();
+    let line = |d: &Device| {
+        format!(
+            "{:<15} {:<17} {:<30} {}",
+            d.ip.map(|i| i.to_string()).unwrap_or_else(|| "-".into()),
+            d.mac.as_deref().unwrap_or("-"),
+            table::short_vendor(&clean(&d.vendor)),
+            clean(d.label())
+        )
+    };
+    for d in &diff.added {
+        println!("{}+ new      {}{}", s.green, line(d), s.reset);
+    }
+    for d in &diff.gone {
+        println!("{}- gone     {}{}", s.red, line(d), s.reset);
+    }
+    for m in &diff.moved {
+        let before = m.before.ip.map(|i| i.to_string()).unwrap_or_else(|| "-".into());
+        println!("{}~ new IP   {before} → {}{}", s.yellow, line(&m.after), s.reset);
+    }
 }
 
 /// Öffnet den Speicher des aktuellen Netzes; ohne bisherigen Scan → Fehler mit Hinweis.
@@ -68,13 +150,108 @@ fn current_store() -> Result<store::Locked> {
     store::open(&id)
 }
 
-/// Sucht einen Eintrag per MAC oder IP und gibt seinen Schlüssel zurück.
+/// Sucht einen Eintrag per MAC, IP oder Alias und gibt seinen Schlüssel zurück.
 fn find_key(st: &store::NetworkStore, target: &str) -> Option<String> {
     if let Some(mac) = normalize_mac(target) {
         return Some(mac);
     }
-    let ip: Ipv4Addr = target.parse().ok()?;
-    st.devices.iter().find(|(_, r)| r.ip == Some(ip)).map(|(k, _)| k.clone())
+    if let Ok(ip) = target.parse::<Ipv4Addr>() {
+        // Neuester Eintrag zuerst: eine IP kann früher einem anderen Gerät gehört haben.
+        return st
+            .devices
+            .iter()
+            .filter(|(_, r)| r.ip == Some(ip))
+            .max_by(|a, b| a.1.last_seen.cmp(&b.1.last_seen))
+            .map(|(k, _)| k.clone());
+    }
+    let low = target.to_lowercase();
+    st.devices.iter().find(|(_, r)| r.alias.as_deref().is_some_and(|a| a.to_lowercase() == low)).map(|(k, _)| k.clone())
+}
+
+pub fn alias(cmd: &AliasCmd) -> Result<()> {
+    match cmd {
+        AliasCmd::Set { target, name } => {
+            let mut st = current_store()?;
+            let name = clean(name.trim());
+            if name.is_empty() {
+                bail!("the name must not be empty (remove a name with: netscan alias rm {target})");
+            }
+            if target.parse::<Ipv4Addr>().is_err() && normalize_mac(target).is_none() {
+                bail!("{target} is neither an IP nor a MAC address");
+            }
+            let Some(key) = find_key(&st.data, target) else {
+                bail!("{target} is unknown on this network – run 'netscan scan' first or use the MAC address");
+            };
+            let rec = st.data.devices.entry(key.clone()).or_insert_with(|| store::Record {
+                first_seen: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                ..Default::default()
+            });
+            rec.alias = Some(name.clone());
+            st.save()?;
+            println!("{key} is now called: {name}");
+        }
+        AliasCmd::Rm { target } => {
+            let mut st = current_store()?;
+            match find_key(&st.data, target).and_then(|k| st.data.devices.get_mut(&k)) {
+                Some(r) if r.alias.is_some() => {
+                    r.alias = None;
+                    st.save()?;
+                    println!("Own name of {target} removed.");
+                }
+                _ => bail!("{target} has no own name."),
+            }
+        }
+        AliasCmd::List => {
+            let st = current_store()?;
+            let s = style();
+            let mut list: Vec<(&String, &store::Record)> =
+                st.data.devices.iter().filter(|(_, r)| r.alias.is_some()).collect();
+            if list.is_empty() {
+                println!(
+                    "No own names in {} yet. Set one with: netscan alias set IP|MAC NAME",
+                    clean(&st.data.display_name())
+                );
+                return Ok(());
+            }
+            list.sort_by_key(|(_, r)| r.alias.clone().unwrap_or_default().to_lowercase());
+            println!("{}{:<24} {:<15} {:<17} {:<24} name{}", s.bold, "Alias", "IP", "MAC", "Vendor", s.reset);
+            for (k, r) in list {
+                let mac = if normalize_mac(k).is_some() { k.as_str() } else { "-" };
+                println!(
+                    "{:<24} {:<15} {mac:<17} {:<24} {}",
+                    table::cut(&clean(r.alias.as_deref().unwrap_or_default()), 24),
+                    r.ip.map(|i| i.to_string()).unwrap_or_else(|| "-".into()),
+                    table::cut(&table::short_vendor(&clean(&r.vendor)), 24),
+                    clean(&r.name)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `netscan wol`: Ziel als MAC, sonst per IP/Alias im aktuellen oder einem anderen bekannten Netz.
+pub fn wol(target: &str) -> Result<()> {
+    let mac = match normalize_mac(target) {
+        Some(m) => m,
+        None => {
+            let mut nets = store::load_all()?;
+            if let Ok((id, _)) = store::current_id() {
+                nets.sort_by_key(|n| n.id != id); // aktuelles Netz zuerst
+            }
+            nets.iter().find_map(|n| find_key(n, target).filter(|k| normalize_mac(k).is_some())).ok_or_else(|| {
+                anyhow::anyhow!("{target} is unknown – give the MAC address (e.g. netscan wol b8:27:eb:12:34:56)")
+            })?
+        }
+    };
+    let targets = wol::send(&mac)?;
+    println!("Magic packet for {mac} sent to {}.", targets.join(", "));
+    println!(
+        "{}The device wakes up only if Wake-on-LAN is enabled in its BIOS/settings.{}",
+        style().dim,
+        style().reset
+    );
+    Ok(())
 }
 
 pub fn ignore(cmd: &IgnoreCmd) -> Result<()> {
@@ -83,7 +260,7 @@ pub fn ignore(cmd: &IgnoreCmd) -> Result<()> {
             bail!("use either --all-current or IP/MAC addresses, not both")
         }
         IgnoreCmd::Add { all_current: true, .. } => {
-            let out = run_scan(&scan::Options { all: true, ..Default::default() })?;
+            let out = run_scan_with(&scan::Options { all: true, ..Default::default() }, |_| ControlFlow::Continue(()))?;
             let mut st = store::open(&out.snapshot.network_id)?;
             let mut added = 0;
             for d in &out.snapshot.devices {
@@ -163,8 +340,8 @@ pub fn ignore(cmd: &IgnoreCmd) -> Result<()> {
                 let ip = r.ip.map(|i| i.to_string()).unwrap_or_else(|| "-".into());
                 println!(
                     "{ip:<15} {mac:<17} {:<24} {:<24} {}",
-                    table::short_vendor(&clean(&r.vendor)),
-                    clean(&r.name),
+                    table::cut(&table::short_vendor(&clean(&r.vendor)), 24),
+                    table::cut(&clean(r.alias.as_deref().unwrap_or(&r.name)), 24),
                     r.first_seen
                 );
             }
@@ -260,25 +437,7 @@ pub fn history(cmd: Option<&HistoryCmd>) -> Result<()> {
             let (old, new) = (get(*older)?, get(*newer)?);
             println!("{}Comparing {} → {}{}", s.bold, old.time, new.time, s.reset);
             let diff = history::compare(&old.devices, &new.devices);
-            let line = |d: &crate::device::Device| {
-                format!(
-                    "{:<15} {:<17} {:<30} {}",
-                    d.ip.map(|i| i.to_string()).unwrap_or_else(|| "-".into()),
-                    d.mac.as_deref().unwrap_or("-"),
-                    table::short_vendor(&clean(&d.vendor)),
-                    clean(&d.name)
-                )
-            };
-            for d in &diff.added {
-                println!("{}+ new      {}{}", s.green, line(d), s.reset);
-            }
-            for d in &diff.gone {
-                println!("{}- gone     {}{}", s.red, line(d), s.reset);
-            }
-            for m in &diff.moved {
-                let before = m.before.ip.map(|i| i.to_string()).unwrap_or_else(|| "-".into());
-                println!("{}~ new IP   {before} → {}{}", s.yellow, line(&m.after), s.reset);
-            }
+            print_diff(&diff);
             if diff.is_empty() {
                 println!("No differences.");
             }

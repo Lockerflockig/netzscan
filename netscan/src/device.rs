@@ -4,6 +4,60 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
+/// Sortierung der Tabelle.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum SortKey {
+    #[default]
+    Ip,
+    Mac,
+    Vendor,
+    Name,
+    /// Antwortzeit
+    Rtt,
+    /// zuerst gesehen (neueste zuerst)
+    Seen,
+}
+
+impl SortKey {
+    pub const ALL: [SortKey; 6] =
+        [SortKey::Ip, SortKey::Mac, SortKey::Vendor, SortKey::Name, SortKey::Rtt, SortKey::Seen];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SortKey::Ip => "IP",
+            SortKey::Mac => "MAC",
+            SortKey::Vendor => "vendor",
+            SortKey::Name => "name",
+            SortKey::Rtt => "response time",
+            SortKey::Seen => "first seen",
+        }
+    }
+
+    pub fn next(self) -> SortKey {
+        let i = SortKey::ALL.iter().position(|k| *k == self).unwrap_or(0);
+        SortKey::ALL[(i + 1) % SortKey::ALL.len()]
+    }
+}
+
+/// Sortiert Geräte; bei Gleichstand nach IP.
+pub fn sort_devices(devices: &mut [Device], key: SortKey) {
+    devices.sort_by(|a, b| {
+        let primary = match key {
+            SortKey::Ip => std::cmp::Ordering::Equal,
+            SortKey::Mac => a.mac.cmp(&b.mac),
+            SortKey::Vendor => blank_last(&a.vendor, &b.vendor),
+            SortKey::Name => blank_last(a.label(), b.label()),
+            SortKey::Rtt => a.rtt_ms.unwrap_or(f32::MAX).total_cmp(&b.rtt_ms.unwrap_or(f32::MAX)),
+            SortKey::Seen => b.first_seen.cmp(&a.first_seen),
+        };
+        primary.then_with(|| a.sort_key().cmp(&b.sort_key()))
+    });
+}
+
+fn blank_last(a: &str, b: &str) -> std::cmp::Ordering {
+    (a.is_empty(), a.to_lowercase()).cmp(&(b.is_empty(), b.to_lowercase()))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Device {
     /// IPv4-Adresse. `None` bei Geräten, die nur per IPv6 antworten (ab Schritt 6).
@@ -98,6 +152,33 @@ mod tests {
         assert_eq!(d.ident(), "aa:bb:cc:dd:ee:ff");
         d.mac = None;
         assert_eq!(d.ident(), "10.0.0.5");
+    }
+
+    #[test]
+    fn sorting() {
+        let mut v = vec![
+            Device {
+                ip: Some(Ipv4Addr::new(10, 0, 0, 9)),
+                vendor: "Apple".into(),
+                rtt_ms: Some(3.0),
+                ..Default::default()
+            },
+            Device { ip: Some(Ipv4Addr::new(10, 0, 0, 2)), vendor: String::new(), rtt_ms: None, ..Default::default() },
+            Device {
+                ip: Some(Ipv4Addr::new(10, 0, 0, 5)),
+                vendor: "AVM".into(),
+                rtt_ms: Some(1.0),
+                ..Default::default()
+            },
+        ];
+        let ips = |v: &[Device]| v.iter().map(|d| d.ip.unwrap().octets()[3]).collect::<Vec<_>>();
+        sort_devices(&mut v, SortKey::Ip);
+        assert_eq!(ips(&v), [2, 5, 9]);
+        sort_devices(&mut v, SortKey::Vendor);
+        assert_eq!(ips(&v), [9, 5, 2], "leere Hersteller ans Ende");
+        sort_devices(&mut v, SortKey::Rtt);
+        assert_eq!(ips(&v), [5, 9, 2]);
+        assert_eq!(SortKey::Seen.next(), SortKey::Ip);
     }
 
     #[test]
