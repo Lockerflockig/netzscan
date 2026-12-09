@@ -1,12 +1,5 @@
 //! Hersteller aus der MAC-Adresse.
 //!
-//! ╔══════════════════════════════════════════════════════════════════════════════╗
-//! ║  DEINE AUFGABE ⭐  – alles mit `TODO(du)` markierte                           ║
-//! ║                                                                              ║
-//! ║  Fertig, wenn `cargo test -p netscan vendor` grün ist.                       ║
-//! ║  Bis dahin bleibt die Spalte „Vendor“ in netscan einfach leer.               ║
-//! ╚══════════════════════════════════════════════════════════════════════════════╝
-//!
 //! ## Worum geht's?
 //!
 //! Die ersten 3 Bytes einer MAC-Adresse (die „OUI“) gehören einem Hersteller.
@@ -40,7 +33,7 @@ use std::collections::HashMap;
 /// Hier suchen wir nach der Herstellerliste (die erste lesbare Datei gewinnt).
 const SYSTEM_FILES: &[&str] = &[
     "/usr/share/nmap/nmap-mac-prefixes", // nmap-Format (Paket nmap)
-    "/usr/share/hwdata/oui.txt",         // IEEE-Format (Paket hwdata) – siehe Zusatzaufgabe
+    "/usr/share/hwdata/oui.txt",         // IEEE-Format (Paket hwdata)
     "/usr/share/ieee-data/oui.txt",      // IEEE-Format (Debian: ieee-data)
     "/usr/share/misc/oui.txt",
 ];
@@ -65,25 +58,38 @@ impl Vendors {
         Vendors::default()
     }
 
-
+    /// Liest eine Herstellerliste im nmap-Format (`B827EB Name`) oder im IEEE-Format
+    /// (`B8-27-EB   (hex)\t\tName`, Datei `oui.txt`). Kommentare und kaputte Zeilen werden übersprungen.
     pub fn parse(text: &str) -> Vendors {
+        // Im IEEE-Format zählen nur die „(hex)“-Zeilen. Die „(base 16)“-Zeile beginnt auch mit
+        // 6 Hex-Zeichen und einem Leerzeichen und würde sonst als nmap-Zeile falsch gelesen.
+        let ieee = text.contains("(hex)");
         let mut map = HashMap::new();
 
         for entry in text.lines() {
-
             let entry = entry.trim();
 
             if entry.is_empty() || entry.starts_with('#') {
                 continue;
             }
 
-            let Some((oui, vendor)) = entry.split_once(' ') else {
-                continue;
+            let (oui, vendor) = if ieee {
+                // "B8-27-EB   (hex)\t\tRaspberry Pi Foundation"
+                let Some((oui, vendor)) = entry.split_once("(hex)") else {
+                    continue;
+                };
+                (oui.trim().replace('-', ""), vendor)
+            } else {
+                // "B827EB Raspberry Pi Foundation"
+                let Some((oui, vendor)) = entry.split_once(' ') else {
+                    continue;
+                };
+                (oui.to_string(), vendor)
             };
             let vendor = vendor.trim();
-            if oui.len() != 6
-                || !oui.chars().all(|c| c.is_ascii_hexdigit())
-                || vendor.is_empty(){ continue }
+            if oui.len() != 6 || !oui.chars().all(|c| c.is_ascii_hexdigit()) || vendor.is_empty() {
+                continue;
+            }
 
             map.insert(oui.to_uppercase(), vendor.to_owned());
         }
@@ -92,9 +98,7 @@ impl Vendors {
 
     pub fn lookup(&self, mac: &str) -> Option<&str> {
         let mac = mac.trim();
-        let mac = mac.replace('-', "")
-            .replace(':', "")
-            .to_ascii_uppercase();
+        let mac = mac.replace(['-', ':'], "").to_ascii_uppercase();
         let oui = mac.get(..6)?;
         Some(self.map.get(oui)?.as_str())
     }
@@ -113,13 +117,12 @@ impl Vendors {
 
 pub fn is_random_mac(mac: &str) -> bool {
     let Some(first_byte) = mac.get(..2) else { return false };
-    let Ok(first_byte) = u8::from_str_radix(first_byte, 16) else {return false};
+    let Ok(first_byte) = u8::from_str_radix(first_byte, 16) else { return false };
     first_byte & 0x02 != 0
-
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Tests. Nicht ändern – sie sagen dir, ob deine Lösung stimmt.
+// Tests.
 // Einzeln ausführen: cargo test -p netscan vendor::tests::parse_reads_nmap_format
 // ─────────────────────────────────────────────────────────────────────────────
 #[cfg(test)]
@@ -199,10 +202,9 @@ B827EB Raspberry Pi Foundation
         assert!(!is_random_mac("zz:11:22:33:44:55"));
     }
 
-    // ── Zusatzaufgabe ⭐⭐ ───────────────────────────────────────────────────────
+    // ── IEEE-Format ─────────────────────────────────────────────────────────────
     // Viele Systeme haben kein nmap, aber `hwdata` mit `/usr/share/hwdata/oui.txt` im
-    // IEEE-Format. Erweitere `parse`, damit es BEIDE Formate versteht.
-    // Zum Aktivieren die Zeile `#[ignore = …]` löschen.
+    // IEEE-Format. `parse` versteht beide Formate.
     //
     // Achtung, Falle: Die Zeile mit „(base 16)“ beginnt AUCH mit 6 Hex-Zeichen und einem
     // Leerzeichen – sie darf keinen falschen Namen wie "(base 16)\t\tRaspberry…" erzeugen.
@@ -225,8 +227,7 @@ B827EB     (base 16)\t\tRaspberry Pi Foundation
 ";
 
     #[test]
-    #[ignore = "Zusatzaufgabe: IEEE-Format (oui.txt) – zum Aktivieren diese Zeile löschen"]
-    fn bonus_parse_reads_ieee_format() {
+    fn parse_reads_ieee_format() {
         let v = Vendors::parse(IEEE);
         assert_eq!(v.len(), 2);
         assert_eq!(v.lookup("b8:27:eb:00:00:01"), Some("Raspberry Pi Foundation"));

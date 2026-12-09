@@ -1,14 +1,7 @@
 //! Verlauf: die letzten 3 Scans pro Netz speichern, auflisten und vergleichen.
 //!
-//! ╔══════════════════════════════════════════════════════════════════════════════╗
-//! ║  DEINE AUFGABE ⭐⭐  – die Funktion `compare` (unten, mit `TODO(du)`)          ║
-//! ║                                                                              ║
-//! ║  Fertig, wenn `cargo test -p netscan history` grün ist.                      ║
-//! ║  Bis dahin meldet `netscan history compare` immer „No differences“.          ║
-//! ╚══════════════════════════════════════════════════════════════════════════════╝
-//!
-//! Alles andere in dieser Datei (speichern, laden) ist fertig.
 
+use std::collections::HashMap;
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -106,30 +99,36 @@ impl Diff {
     }
 }
 
-/// TODO(du): Vergleicht zwei Scans.
+/// Vergleicht zwei Scans.
 ///
-/// Regeln:
 /// - „Dasselbe Gerät“ heißt: gleiches `device.ident()` (die MAC, ohne MAC die IP).
 /// - `added`: ident nur in `new`.  `gone`: ident nur in `old`.
 /// - `moved`: ident in beiden, aber `ip` unterschiedlich → `Moved { before: alt, after: neu }`.
-/// - Andere Unterschiede (Name, Hersteller, Antwortzeit …) zählen NICHT.
+/// - Andere Unterschiede (Name, Hersteller, Antwortzeit …) zählen nicht.
 /// - Jede der drei Listen ist nach `sort_key()` sortiert (bei `moved` nach `after`).
-///
-/// Ein möglicher Weg (es gibt mehrere):
-/// 1. Für `old` und `new` je eine `HashMap<String, &Device>` bauen: ident → Gerät.
-/// 2. Über `new` laufen: nicht in der alten Map → `added`; drin, aber andere ip → `moved`.
-/// 3. Über `old` laufen: nicht in der neuen Map → `gone`.
-/// 4. Sortieren: `liste.sort_by_key(|d| d.sort_key())` bzw. `moved.sort_by_key(|m| m.after.sort_key())`.
-///
-/// Du brauchst `.clone()`, um aus einem `&Device` ein eigenes `Device` für die Listen zu machen.
-/// Dafür ist oben `use std::collections::HashMap;` nötig.
 pub fn compare(old: &[Device], new: &[Device]) -> Diff {
-    let _ = (old, new); // ← löschen, sobald du `old` und `new` benutzt
-    Diff::default()
+    // ident → Gerät, damit jedes Nachschlagen nur einen Schritt kostet.
+    let old_by_id: HashMap<String, &Device> = old.iter().map(|d| (d.ident(), d)).collect();
+    let new_by_id: HashMap<String, &Device> = new.iter().map(|d| (d.ident(), d)).collect();
+
+    let mut diff = Diff::default();
+    for d in new {
+        match old_by_id.get(&d.ident()) {
+            None => diff.added.push(d.clone()),
+            Some(before) if before.ip != d.ip => diff.moved.push(Moved { before: (*before).clone(), after: d.clone() }),
+            Some(_) => {} // gleiches Gerät, gleiche IP
+        }
+    }
+    diff.gone = old.iter().filter(|d| !new_by_id.contains_key(&d.ident())).cloned().collect();
+
+    diff.added.sort_by_key(Device::sort_key);
+    diff.gone.sort_by_key(Device::sort_key);
+    diff.moved.sort_by_key(|m| m.after.sort_key());
+    diff
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Tests. Nicht ändern. Ausführen: cargo test -p netscan history
+// Tests. Ausführen: cargo test -p netscan history
 // ─────────────────────────────────────────────────────────────────────────────
 #[cfg(test)]
 mod tests {

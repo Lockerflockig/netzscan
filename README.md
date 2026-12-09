@@ -12,27 +12,22 @@ Rust-Neufassung der Python-Version. Planung und Entscheidungen: [KONZEPT.md](KON
 |---|---|---|
 | 1 | Projektstruktur, Kommandozeile, Installer (`cargo xtask`) | ✅ |
 | 2 | `netscan-probe`: ARP-Scan IPv4 | ✅ |
-| 3 | Tabelle, Speicherung pro Netz, „NEW“, Ignore-Liste | ✅ (Herstellerspalte: von dir gelöst) |
+| 3 | Tabelle, Speicherung pro Netz, „NEW“, Ignore-Liste | ✅ |
 | 4 | Namen (DNS, mDNS, NetBIOS) | ✅ |
-| 5 | Verlauf (3 Scans), `history` | ✅ – **`history compare`: deine Aufgabe** |
+| 5 | Verlauf (3 Scans), `history compare` | ✅ |
 | 6 | IPv6 (Echo an alle Knoten, MAC aus der Antwort) | ✅ – nur mit Unit-Tests geprüft, **bitte auf Void testen** |
 | 7 | TUI (feste Kopfzeile, Scrollen, Sortieren, Filter, Details) | ✅ |
-| 8 | `find`, `watch`, Filter, gespeicherte Filter | ✅ – `watch` zeigt Änderungen erst mit deinem `compare` |
+| 8 | `find`, `watch`, Filter, gespeicherte Filter | ✅ |
 | 9 | Alias, Wake-on-LAN, `--json/--format/--stats`, Migration der Python-Daten | ✅ |
 
-## Deine Aufgaben
+## Übungsaufgaben
+
+Gedacht zum Üben, inzwischen gelöst – der Code bleibt mit Erklärungen und Tests als Beispiel stehen:
 
 | Datei | Aufgabe | Test |
 |---|---|---|
-| [`netscan/src/vendor.rs`](netscan/src/vendor.rs) | Herstellerliste einlesen, MAC nachschlagen, Zufalls-MAC erkennen (⭐) – ✅ erledigt | `cargo test -p netscan vendor` |
-| [`netscan/src/history.rs`](netscan/src/history.rs) | Funktion `compare`: neu / weg / neue IP (⭐⭐) | `cargo test -p netscan history` |
-
-Alles, was du ändern sollst, ist mit `TODO(du)` markiert; die Erklärungen stehen direkt im Code.
-Die Tests sind fertig – bis deine Lösung steht, sind sie rot. Das Programm läuft trotzdem schon:
-`history compare` meldet „No differences“, und `netscan watch` zeigt keine Änderungen an.
-
-Zusatzaufgabe in `vendor.rs`: das zweite Dateiformat (`oui.txt`). Den Test dafür schaltest du frei,
-indem du die Zeile `#[ignore = …]` löschst.
+| [`netscan/src/vendor.rs`](netscan/src/vendor.rs) | Herstellerliste (nmap- und IEEE-Format) einlesen, MAC nachschlagen, Zufalls-MAC erkennen | `cargo test -p netscan vendor` |
+| [`netscan/src/history.rs`](netscan/src/history.rs) | `compare`: neu / weg / neue IP | `cargo test -p netscan history` |
 
 ## Installation (Linux)
 
@@ -181,7 +176,7 @@ drei Geräten (`drucker`, `nas`, `tv`).
    ```powershell
    docker compose run --rm netscan          # installiert netscan und öffnet eine Shell als tester
    docker compose run --rm netscan demo     # installiert und führt ein paar Befehle vor
-   docker compose run --rm netscan test     # nur cargo test (für deine Aufgaben)
+   docker compose run --rm netscan test     # nur cargo test
    docker compose down                      # Testgeräte und Netz entfernen (-v: auch alle Daten)
    ```
    Der erste Start dauert ein paar Minuten (Image und Crates laden, kompilieren), danach geht es schnell.
@@ -189,7 +184,7 @@ drei Geräten (`drucker`, `nas`, `tv`).
 Dein Quellcode ist in den Container eingebunden: Du bearbeitest die Dateien in Windows (z. B. VS Code),
 und in der Container-Shell siehst du die Änderung sofort – z. B. mit `cargo test -p netscan vendor`.
 `cargo build` direkt unter Windows funktioniert nicht (Linux-Systemaufrufe); rust-analyzer zeigt dort
-deshalb Fehler in den Linux-Teilen. Deine beiden Aufgaben-Dateien sind davon nicht betroffen.
+deshalb Fehler in den Linux-Teilen.
 
 Wichtig: Unter Docker Desktop sieht netscan nur das Testnetz der Container, **nicht dein echtes LAN**.
 Für echte Scans brauchst du einen Linux-Rechner.
@@ -207,7 +202,7 @@ docker/          Testumgebung für Docker Desktop
 ## Entwicklung
 
 ```bash
-cargo test --workspace --no-fail-fast   # alle Tests (deine Aufgaben sind bis zur Lösung rot)
+cargo test --workspace --no-fail-fast   # alle Tests
 cargo clippy --all-targets
 cargo fmt
 ```

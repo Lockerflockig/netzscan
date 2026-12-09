@@ -133,8 +133,9 @@ Exit-Codes: 0 = OK bzw. gefunden, 1 = nicht gefunden bzw. Fehler, 2 = falsche Be
 | 8 | Filter, `find` (inkl. `--first/--wait`), `watch` | Claude (Filter-Parser evtl. Nutzer) |
 | 9 | Alias, `wol`, `--json`, `--format`, `--stats`, CSV, Completions, Migration der Python-Daten | Claude |
 
-**Stand (2026-12-09):** Alle Schritte 1–9 sind umgesetzt. Offen sind nur die Übungsaufgaben
-`history::compare` und das `oui.txt`-Format in `vendor.rs`. Getestet im Docker-Testnetz: Installer,
+**Stand (2026-12-09):** Alle Schritte 1–9 sind umgesetzt, die Übungsaufgaben ebenfalls
+(`vendor.rs` vom Nutzer, `compare` und das `oui.txt`-Format zuletzt von Claude; gegen die echte
+IEEE-Liste mit gut 32 000 Einträgen geprüft). Getestet im Docker-Testnetz: Installer,
 Scan, Namen (DNS; mDNS und NetBIOS gegen nachgebaute Antworten), Ignore-Liste, Verlauf, alle Filter,
 `find` mit allen Optionen und Exit-Codes, `watch`, Alias, Wake-on-LAN, gespeicherte Filter,
 automatische Migration und die TUI (über ein Pseudo-Terminal). **Nicht getestet:** IPv6 (der Kernel der
@@ -227,7 +228,7 @@ Tatsächlich verwendet: `clap` (+ `clap_complete`), `serde`, `serde_json`, `toml
 ## 12. Eigene Aufgaben (Nutzer)
 
 Jeweils eigene Datei mit `todo!()`-Lücken, Erklärungen im Kommentar und fertigen Tests.
-Fertig, wenn `cargo test -p netscan vendor` bzw. `… history` grün ist.
+Fertig, wenn `cargo test -p netscan vendor` bzw. `… history` grün ist. **Stand: beide erledigt.**
 
 **`vendor.rs` – Hersteller-Suche (⭐)**
 - `Vendors::parse(text: &str) -> Vendors`: nmap-Format `AABBCC Herstellername` einlesen
