@@ -335,6 +335,18 @@ pub fn command(args: &PortsArgs) -> Result<bool> {
         return Ok(true);
     }
     let target = args.target.as_deref().unwrap_or_default();
+    let (id, key, ip) = resolve(target)?;
+    let ports = select(&cats, &args.category, args.ports.as_deref())?;
+    let open = check_and_remember(&id, key.as_deref(), ip, &ports)?;
+    for p in &open {
+        println!("{p:>6}  {}", service(*p));
+    }
+    println!("{} of {} ports open on {ip}.", open.len(), ports.len());
+    Ok(true)
+}
+
+/// Ziel (IP, MAC oder Alias) → (Netz-ID, Schlüssel des bekannten Geräts, IP). Nur im eigenen Netz.
+pub fn resolve(target: &str) -> Result<(String, Option<String>, Ipv4Addr)> {
     let (id, _) = store::current_id()?;
     let known = if store::exists(&id) { Some(store::open(&id)?.data) } else { None };
     let key = known.as_ref().and_then(|st| crate::commands::find_key(st, target));
@@ -346,10 +358,14 @@ pub fn command(args: &PortsArgs) -> Result<bool> {
             .ok_or_else(|| anyhow!("{} is unknown on this network – use an IP address", clean(target)))?,
     };
     check_target(ip)?;
-    let ports = select(&cats, &args.category, args.ports.as_deref())?;
+    Ok((id, key, ip))
+}
+
+/// Prüft `ports` auf `ip` (mit Statuszeile) und merkt das Ergebnis beim Gerät `key`.
+pub fn check_and_remember(id: &str, key: Option<&str>, ip: Ipv4Addr, ports: &[u16]) -> Result<Vec<u16>> {
     crate::ui::status(&format!("Checking {} ports on {ip} …", ports.len()));
     let cancel = AtomicBool::new(false);
-    let open = scan(ip, &ports, TIMEOUT, &cancel, |p| {
+    let open = scan(ip, ports, TIMEOUT, &cancel, |p| {
         if let Progress::Checked(done, all) = p
             && done % 16 == 0
         {
@@ -357,18 +373,14 @@ pub fn command(args: &PortsArgs) -> Result<bool> {
         }
     });
     crate::ui::status("");
-    for p in &open {
-        println!("{p:>6}  {}", service(*p));
-    }
-    println!("{} of {} ports open on {ip}.", open.len(), ports.len());
     if let Some(key) = key {
-        let mut st = store::open(&id)?;
-        if let Some(rec) = st.data.devices.get_mut(&key) {
-            remember(rec, &ports, &open);
+        let mut st = store::open(id)?;
+        if let Some(rec) = st.data.devices.get_mut(key) {
+            remember(rec, ports, &open);
             st.save()?;
         }
     }
-    Ok(true)
+    Ok(open)
 }
 
 #[cfg(test)]

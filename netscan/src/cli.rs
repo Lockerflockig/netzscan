@@ -54,6 +54,18 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: ExpectCmd,
     },
+    /// Free IPv4 addresses in this network (never seen; with --all also those of offline devices)
+    Free {
+        #[arg(short, long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Quick test of one device: does it answer, how fast, which ports are open
+    Test {
+        #[arg(value_name = "IP|MAC|ALIAS")]
+        target: String,
+    },
     /// Check which TCP ports of a device are open, e.g. `netscan ports nas -c web,files`
     Ports(PortsArgs),
     /// Import data of the old Python netscan (without NAME: list what is there)

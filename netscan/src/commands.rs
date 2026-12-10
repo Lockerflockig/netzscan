@@ -648,3 +648,95 @@ fn own_key() -> Option<String> {
     let cur = common::netinfo::detect().ok()?;
     common::netinfo::mac_of(&cur.dev).and_then(|m| normalize_mac(&m))
 }
+
+/// `netscan free`.
+pub fn free(all: bool, json: bool) -> Result<()> {
+    let st = current_store()?;
+    let net: common::Net4 = st.data.net.parse().map_err(|e| anyhow::anyhow!("network {}: {e}", st.data.net))?;
+    let own = common::netinfo::detect().map(|c| c.ip).map_err(anyhow::Error::msg)?;
+    if st.data.last_scan.is_empty() {
+        bail!("no complete scan of this network yet – run 'netscan scan' first");
+    }
+    let list = crate::free::free(&net, &st.data.devices, &st.data.last_scan, own, st.data.gateway, all);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(());
+    }
+    let s = style();
+    let never: Vec<String> = list.iter().filter(|f| f.last_seen.is_none()).map(|f| f.ip.to_string()).collect();
+    println!("{}Free in {net}{} (last scan {}): {} never used", s.bold, s.reset, st.data.last_scan, never.len());
+    println!("{}", compress_ips(&list.iter().filter(|f| f.last_seen.is_none()).map(|f| f.ip).collect::<Vec<_>>()));
+    if all {
+        let offline: Vec<_> = list.iter().filter(|f| f.last_seen.is_some()).collect();
+        if !offline.is_empty() {
+            println!("{}Used before, offline now{}", s.bold, s.reset);
+            for f in offline {
+                println!("  {:<15}  last seen {}", f.ip, f.last_seen.as_deref().unwrap_or_default());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `[.5, .6, .7, .9]` → `192.168.1.5-7, 192.168.1.9` (zusammenhängende Bereiche).
+pub fn compress_ips(ips: &[Ipv4Addr]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < ips.len() {
+        let start = ips[i];
+        let mut end = start;
+        while i + 1 < ips.len() && u32::from(ips[i + 1]) == u32::from(end) + 1 {
+            i += 1;
+            end = ips[i];
+        }
+        parts.push(if start == end { start.to_string() } else { format!("{start}-{}", end.octets()[3]) });
+        i += 1;
+    }
+    if parts.is_empty() { "  (none)".into() } else { format!("  {}", parts.join(", ")) }
+}
+
+/// `netscan test`: erreichbar? Antwortzeit, MAC/Hersteller, offene Ports aller Kategorien.
+pub fn test(target: &str) -> Result<bool> {
+    let (id, key, ip) = crate::ports::resolve(target)?;
+    let opts = scan::Options { range: Some((ip, ip)), names: true, history: false, ..Default::default() };
+    let out = run_scan_with(&opts, |_| ControlFlow::Continue(()))?;
+    let s = style();
+    let dev = out.snapshot.devices.iter().find(|d| d.ip == Some(ip) && !d.own);
+    let key = key.or_else(|| dev.map(Device::ident));
+    match dev {
+        Some(d) => {
+            let rtt = d.rtt_ms.map(|r| format!("{r:.1} ms")).unwrap_or_else(|| "?".into());
+            println!("{}✓ {ip} answers{} ({rtt})", s.green, s.reset);
+            println!("  MAC     {}  {}", d.mac.as_deref().unwrap_or("-"), table::short_vendor(&d.vendor));
+            if !d.label().is_empty() {
+                println!("  name    {}", d.label());
+            }
+            if d.conflict {
+                println!("{}  ! IP conflict: another device answers on {ip} too{}", s.red, s.reset);
+            }
+        }
+        None => println!("{}✗ {ip} does not answer{} (no ARP reply)", s.red, s.reset),
+    }
+    let cats = crate::ports::categories()?;
+    let ports = crate::ports::select(&cats, &[], None)?;
+    let open = crate::ports::check_and_remember(&id, key.as_deref(), ip, &ports)?;
+    if open.is_empty() {
+        println!("  ports   none of {} open", ports.len());
+    } else {
+        let list: Vec<String> = open.iter().map(|p| format!("{p} {}", crate::ports::service(*p))).collect();
+        println!("  ports   {}", list.join(", "));
+    }
+    Ok(dev.is_some())
+}
+
+#[cfg(test)]
+mod free_tests {
+    use super::*;
+
+    #[test]
+    fn ranges_are_compressed() {
+        let ip = |n| Ipv4Addr::new(192, 168, 1, n);
+        assert_eq!(compress_ips(&[ip(5), ip(6), ip(7), ip(9)]), "  192.168.1.5-7, 192.168.1.9");
+        assert_eq!(compress_ips(&[]), "  (none)");
+    }
+}

@@ -9,6 +9,7 @@ pub mod device;
 pub mod expect;
 pub mod filter;
 pub mod find;
+pub mod free;
 pub mod history;
 pub mod migrate;
 pub mod names;
