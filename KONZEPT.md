@@ -344,5 +344,5 @@ meist auf einem Zettel und ist oft falsch. Ziel: eintragen, was gelten soll, sca
   „geschlossen“ ergibt statt nach ~1 s Wiederholungen.
 - **CI** (`.github/workflows`): Linux fmt/clippy/test, Windows clippy/test + Kurztest der
   Kommandozeile, Oberfläche (vue-tsc, vitest, Build, src-tauri clippy/test), Windows-Setup als Artefakt
-  bei jedem Push; Tag `v*` → Release. Von Linux aus: `--target x86_64-pc-windows-gnu` für clippy.
+  bei jedem Push; Tag (`v0.3.0` oder `0.3.0`) → Release; von Hand (Run workflow + Tag) an ein bestehendes Release hängen. Von Linux aus: `--target x86_64-pc-windows-gnu` für clippy.
 - **Nicht getestet**: echter Scan unter Windows (kein Windows-Rechner mit LAN in der Entwicklungsumgebung).

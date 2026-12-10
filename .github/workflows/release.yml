@@ -1,10 +1,20 @@
-# Tag v* → Windows-Setup und portable ZIP bauen und als GitHub-Release veröffentlichen.
+# Release: Windows-Setup und portable ZIP bauen und an ein GitHub-Release hängen.
+#
+# - Tag pushen (`v0.3.0` oder `0.3.0`): baut diesen Stand, legt das Release an (oder ergänzt es,
+#   wenn es auf GitHub schon angelegt wurde).
+# - Von Hand (Actions → Release → Run workflow): baut den gewählten Branch und hängt die Dateien an
+#   das Release mit dem eingegebenen Tag (z. B. ein schon bestehendes `0.2.0`). Vorhandene Dateien
+#   gleichen Namens werden ersetzt.
 name: Release
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', '[0-9]*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the files to (e.g. 0.2.0)
+        required: true
 
 jobs:
   windows:
@@ -12,7 +22,6 @@ jobs:
 
   publish:
     needs: [windows]
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -21,10 +30,15 @@ jobs:
         with:
           name: netscan-windows
           path: dist
-      - name: Create the release
+      - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "netscan $GITHUB_REF_NAME" \
-            --notes "Windows: run the setup (no administrator rights needed) or unpack the portable ZIP. See docs/windows.md." \
-            $(find dist -type f)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber $(find dist -type f)
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "netscan $TAG" \
+              --notes "Windows: run the setup (no administrator rights needed) or unpack the portable ZIP. See docs/windows.md." \
+              $(find dist -type f)
+          fi
