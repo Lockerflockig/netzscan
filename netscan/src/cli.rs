@@ -49,6 +49,11 @@ pub enum Cmd {
         #[arg(value_name = "MAC|IP|ALIAS")]
         target: String,
     },
+    /// Expected devices (e.g. a new server with a fixed IP): add, then check what is really there
+    Expect {
+        #[command(subcommand)]
+        cmd: ExpectCmd,
+    },
     /// Check which TCP ports of a device are open, e.g. `netscan ports nas -c web,files`
     Ports(PortsArgs),
     /// Import data of the old Python netscan (without NAME: list what is there)
@@ -140,6 +145,46 @@ pub struct WatchArgs {
     /// Only show matching devices (see `netscan help find`)
     #[arg(value_name = "FILTER")]
     pub filter: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ExpectCmd {
+    /// Expect a device, e.g. `netscan expect add "HV-Server 3" 192.168.1.47`
+    Add {
+        name: String,
+        ip: std::net::Ipv4Addr,
+        /// MAC from the type plate (then only this device counts)
+        #[arg(long)]
+        mac: Option<String>,
+        /// Free text, e.g. where it is
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// Show expected devices and their state from the last scan
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Scan and compare (exit code 0 = everything as expected)
+    Check {
+        /// Only these entries (default: all)
+        names: Vec<String>,
+        /// Keep scanning until nothing is missing any more
+        #[arg(long)]
+        wait: bool,
+        /// Give up after this long (with --wait), e.g. 10m
+        #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+        timeout: Option<Duration>,
+        /// Seconds between scans (with --wait)
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(2..=3600))]
+        interval: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove an entry
+    Rm { name: String },
+    /// Remove all entries
+    Clear,
 }
 
 #[derive(Debug, Subcommand)]

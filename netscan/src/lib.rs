@@ -6,6 +6,7 @@ pub mod commands;
 pub mod config;
 pub mod conflict;
 pub mod device;
+pub mod expect;
 pub mod filter;
 pub mod find;
 pub mod history;

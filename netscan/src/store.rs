@@ -93,6 +93,9 @@ pub struct NetworkStore {
     pub last_scan: String,
     #[serde(default)]
     pub devices: BTreeMap<String, Record>,
+    /// Erwartete Geräte (`netscan expect`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<crate::expect::Expected>,
 }
 
 impl NetworkStore {

@@ -8,8 +8,9 @@ use anyhow::{Result, bail};
 use common::netinfo::normalize_mac;
 use common::protocol::ProbeEvent;
 
-use crate::cli::{AliasCmd, HistoryCmd, IgnoreCmd, NetCmd, ScanArgs};
+use crate::cli::{AliasCmd, ExpectCmd, HistoryCmd, IgnoreCmd, NetCmd, ScanArgs};
 use crate::device::{Device, sort_devices};
+use crate::expect;
 use crate::find;
 use crate::history;
 use crate::sanitize::clean;
@@ -478,4 +479,172 @@ mod tests {
         assert_eq!(find_key(&st, "drucker flur"), key, "Alias, Groß-/Kleinschreibung egal");
         assert_eq!(find_key(&st, "Keller"), None);
     }
+}
+
+/// Eine Zeile der Ausgabe von `expect check`/`list`.
+fn expect_line(e: &expect::Expected, status: &expect::Status, st: &store::NetworkStore) -> String {
+    let s = style();
+    let who = |key: &str| {
+        let r = st.devices.get(key);
+        let label = r
+            .and_then(|r| r.alias.clone().filter(|a| !a.eq_ignore_ascii_case(&e.name)))
+            .or_else(|| r.map(|r| r.name.clone()).filter(|n| !n.is_empty()))
+            .unwrap_or_else(|| key.to_string());
+        let vendor = r.map(|r| table::short_vendor(&r.vendor)).filter(|v| !v.is_empty());
+        match vendor {
+            Some(v) => format!("{label} ({key}, {v})"),
+            None => format!("{label} ({key})"),
+        }
+    };
+    let head = format!("{}  {}", e.name, e.ip);
+    match status {
+        expect::Status::Ok { key } => format!("{}✓ {head}{}  ok – {}", s.green, s.reset, who(key)),
+        expect::Status::Elsewhere { key, ip } => format!(
+            "{}↔ {head}{}  not there, but a new device is at {ip} – check the note? {}",
+            s.yellow,
+            s.reset,
+            who(key)
+        ),
+        expect::Status::Taken { key } => {
+            format!("{}✗ {head}{}  the address is already used by {}", s.red, s.reset, who(key))
+        }
+        expect::Status::Conflict => {
+            format!("{}! {head}{}  IP conflict: several devices answer on this address", s.red, s.reset)
+        }
+        expect::Status::Missing => format!("{}– {head}{}  nothing found yet", s.dim, s.reset),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ExpectReport<'a> {
+    #[serde(flatten)]
+    entry: &'a expect::Expected,
+    #[serde(flatten)]
+    status: &'a expect::Status,
+}
+
+fn print_expected(rows: &[(expect::Expected, expect::Status)], st: &store::NetworkStore, json: bool) -> Result<()> {
+    if json {
+        let list: Vec<ExpectReport> = rows.iter().map(|(entry, status)| ExpectReport { entry, status }).collect();
+        println!("{}", serde_json::to_string_pretty(&list)?);
+    } else if rows.is_empty() {
+        println!("Nothing expected. Add an entry with: netscan expect add NAME IP");
+    } else {
+        for (e, status) in rows {
+            println!("{}", expect_line(e, status, st));
+        }
+    }
+    Ok(())
+}
+
+/// Wertet alle (bzw. die genannten) Einträge aus und bestätigt die passenden.
+fn evaluate_expected(
+    st: &mut store::NetworkStore,
+    names: &[String],
+    conflicts: &[crate::conflict::Conflict],
+    own_key: Option<&str>,
+    now: &str,
+) -> Vec<(expect::Expected, expect::Status)> {
+    let rows: Vec<(expect::Expected, expect::Status)> = st
+        .expected
+        .iter()
+        .filter(|e| names.is_empty() || names.iter().any(|n| n.eq_ignore_ascii_case(&e.name)))
+        .map(|e| (e.clone(), expect::evaluate(e, &st.devices, &st.last_scan, conflicts, own_key, st.gateway)))
+        .collect();
+    for (e, status) in &rows {
+        if let expect::Status::Ok { key } = status {
+            expect::apply_ok(st, &e.name, key, now);
+        }
+    }
+    rows
+}
+
+pub fn expect(cmd: &ExpectCmd) -> Result<bool> {
+    let now = || chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    match cmd {
+        ExpectCmd::Add { name, ip, mac, note } => {
+            let (id, cur) = store::current_id()?;
+            let mut st = store::open(&id)?;
+            if st.data.net.is_empty() {
+                st.data.net = cur.net.to_string();
+            }
+            expect::add(&mut st.data, name, *ip, mac.as_deref(), note, &now())?;
+            st.save()?;
+            println!("Expecting {} at {ip}. Check with: netscan expect check (--wait to keep scanning)", name.trim());
+            Ok(true)
+        }
+        ExpectCmd::List { json } => {
+            let st = current_store()?;
+            let own = own_key();
+            let mut data = st.data.clone();
+            let rows = evaluate_expected(&mut data, &[], &[], own.as_deref(), &now());
+            print_expected(&rows, &data, *json)?;
+            Ok(true)
+        }
+        ExpectCmd::Rm { name } => {
+            let mut st = current_store()?;
+            if !expect::remove(&mut st.data, name) {
+                bail!("'{name}' is not expected (see: netscan expect list)");
+            }
+            st.save()?;
+            println!("Removed {name}.");
+            Ok(true)
+        }
+        ExpectCmd::Clear => {
+            let mut st = current_store()?;
+            let n = st.data.expected.len();
+            st.data.expected.clear();
+            st.save()?;
+            println!("Removed {n} entries.");
+            Ok(true)
+        }
+        ExpectCmd::Check { names, wait, timeout, interval, json } => {
+            {
+                let st = current_store_or_empty()?;
+                for n in names {
+                    if !st.data.expected.iter().any(|e| e.name.eq_ignore_ascii_case(n)) {
+                        bail!("'{n}' is not expected (see: netscan expect list)");
+                    }
+                }
+                if st.data.expected.is_empty() {
+                    bail!("nothing is expected yet – add an entry with: netscan expect add NAME IP");
+                }
+            }
+            let deadline = timeout.map(|t| std::time::Instant::now() + t);
+            loop {
+                let out = run_scan_with(&scan::Options::default(), |_| ControlFlow::Continue(()))?;
+                let own = out.snapshot.devices.iter().find(|d| d.own).map(Device::ident);
+                let mut st = current_store()?;
+                let rows = evaluate_expected(&mut st.data, names, &out.conflicts, own.as_deref(), &now());
+                st.save()?;
+                let missing = rows.iter().any(|(_, s)| *s == expect::Status::Missing);
+                let timed_out = deadline.is_some_and(|d| std::time::Instant::now() >= d);
+                if !*wait || !missing || timed_out {
+                    print_expected(&rows, &st.data, *json)?;
+                    return Ok(rows.iter().all(|(_, s)| s.is_ok()));
+                }
+                let found = rows.len() - rows.iter().filter(|(_, s)| *s == expect::Status::Missing).count();
+                drop(st);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(*interval);
+                while std::time::Instant::now() < until {
+                    let left = until.saturating_duration_since(std::time::Instant::now()).as_secs() + 1;
+                    ui::status(&format!("{found}/{} found – scanning again in {left} s (Ctrl+C to stop)", rows.len()));
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                ui::status("");
+            }
+        }
+    }
+}
+
+/// Speicher des aktuellen Netzes; gibt es ihn noch nicht, ein leerer (nicht gespeicherter).
+fn current_store_or_empty() -> Result<store::Locked> {
+    let (id, _) = store::current_id()?;
+    store::open(&id)
+}
+
+/// Schlüssel des eigenen Rechners (seine MAC), soweit ermittelbar.
+fn own_key() -> Option<String> {
+    let cur = common::netinfo::detect().ok()?;
+    common::netinfo::mac_of(&cur.dev).and_then(|m| normalize_mac(&m))
 }
