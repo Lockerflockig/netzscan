@@ -69,6 +69,9 @@ pub struct Record {
     /// Wann zuletzt Ports geprüft wurden (`2026-12-08 14:03`), sonst leer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ports_checked: String,
+    /// Beim letzten Scan hatte ein anderes Gerät dieselbe IP.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflict: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

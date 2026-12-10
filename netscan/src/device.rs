@@ -95,6 +95,9 @@ pub struct Device {
     /// Bekannt, aber beim letzten Scan nicht gefunden.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub offline: bool,
+    /// Ein anderes Gerät hat dieselbe IPv4-Adresse (siehe [`crate::conflict`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflict: bool,
 }
 
 impl Device {

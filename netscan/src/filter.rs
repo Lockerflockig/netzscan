@@ -80,6 +80,7 @@ enum Flag {
     Own,
     Gateway,
     Named,
+    Conflict,
 }
 
 const FLAGS: &[(&str, Flag)] = &[
@@ -95,6 +96,7 @@ const FLAGS: &[(&str, Flag)] = &[
     ("gateway", Flag::Gateway),
     ("router", Flag::Gateway),
     ("named", Flag::Named),
+    ("conflict", Flag::Conflict),
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -260,6 +262,7 @@ fn cond_matches(c: &Cond, d: &Device) -> bool {
             Flag::Own => d.own,
             Flag::Gateway => d.gateway,
             Flag::Named => !d.name.is_empty() || !d.alias.is_empty(),
+            Flag::Conflict => d.conflict,
         },
     }
 }
@@ -341,5 +344,12 @@ mod tests {
         assert!(!f("is:offline").allows_early_stop());
         assert!(f("").is_empty());
         assert_eq!(Filter::parse(&["vendor:a  ip:10.0.0.1", "x"]).unwrap().terms.len(), 3);
+    }
+
+    #[test]
+    fn conflict_flag() {
+        let d = Device { conflict: true, ..Default::default() };
+        assert!(f("is:conflict").matches(&d));
+        assert!(!f("is:conflict").matches(&Device::default()));
     }
 }

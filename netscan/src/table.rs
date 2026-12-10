@@ -129,6 +129,9 @@ pub fn ip6(d: &Device) -> String {
 /// Hinweisspalte; „ignored“ nur, wenn ignorierte Geräte überhaupt angezeigt werden.
 pub fn note(d: &Device, mark_ignored: bool) -> String {
     let mut n = Vec::new();
+    if d.conflict {
+        n.push("IP CONFLICT");
+    }
     if d.own {
         n.push("this device");
     }
@@ -246,6 +249,9 @@ pub fn export_csv(devices: &[Device], path: &Path) -> Result<()> {
     let mut out = String::from("IP;MAC;IPv6;Vendor;Name;Alias;ms;Note;First seen\n");
     for d in devices {
         let mut note = Vec::new();
+        if d.conflict {
+            note.push("IP conflict");
+        }
         if d.own {
             note.push("this device");
         }
@@ -304,5 +310,11 @@ mod tests {
     fn cut_adds_ellipsis() {
         assert_eq!(cut("abcdef", 4), "abc…");
         assert_eq!(cut("abc", 4), "abc");
+    }
+
+    #[test]
+    fn note_shows_ip_conflict() {
+        let d = Device { conflict: true, ..Default::default() };
+        assert!(note(&d, false).contains("IP CONFLICT"), "{}", note(&d, false));
     }
 }

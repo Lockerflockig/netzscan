@@ -4,6 +4,7 @@
 pub mod cli;
 pub mod commands;
 pub mod config;
+pub mod conflict;
 pub mod device;
 pub mod filter;
 pub mod find;

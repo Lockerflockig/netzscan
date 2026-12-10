@@ -10,6 +10,7 @@ use anyhow::{Result, bail};
 use common::netinfo::normalize_mac;
 use common::protocol::{Host4, ProbeEvent};
 
+use crate::conflict::{self, Conflict};
 use crate::device::Device;
 use crate::history::{self, Snapshot};
 use crate::probe::{self, ProbeResult};
@@ -67,6 +68,8 @@ pub struct Outcome {
     pub migrated: Option<String>,
     /// Teil-Scan (siehe [`Options::partial`]).
     pub partial: bool,
+    /// IP-Konflikte dieses Scans (mehrere MACs auf einer IP).
+    pub conflicts: Vec<Conflict>,
 }
 
 /// Scannt das aktuelle Netz. `progress` kann mit `ControlFlow::Break` den Probe vorzeitig beenden.
@@ -181,6 +184,29 @@ fn finish(
     let stamp = now.format("%Y-%m-%d %H:%M").to_string();
 
     let mut devices = devices_from(&res, &vendors);
+    let mut conflicts = conflict::conflicts(&res.hosts);
+    // IP wechselt seit dem letzten Scan das Gerät: auch ein Konflikt (z. B. wenn pro IP nur
+    // eine Antwort ankommt). Nur bei Geräten, die im vorigen Scan beide da waren.
+    for d in &devices {
+        let (Some(ip), Some(mac)) = (d.ip, d.mac.as_deref()) else { continue };
+        if d.own || conflicts.iter().any(|c| c.ip == ip) {
+            continue;
+        }
+        if let Some(other) = conflict::jumped(&st.data.devices, &st.data.last_scan, ip, mac)
+            && res.hosts.iter().all(|h| h.mac != other)
+            && seen_elsewhere(&st.data.devices, &other, ip)
+        {
+            let mut macs = vec![mac.to_string(), other];
+            macs.sort();
+            conflicts.push(Conflict { ip, macs });
+        }
+    }
+    conflicts.sort_by_key(|c| c.ip);
+    if !opts.partial() && opts.update_store {
+        for r in st.data.devices.values_mut() {
+            r.conflict = false;
+        }
+    }
     let mut seen = HashSet::new();
     for d in &mut devices {
         if let Some(n) = d.ip.and_then(|ip| names.get(&ip)) {
@@ -213,10 +239,19 @@ fn finish(
         } else {
             rec.name = d.name.clone();
         }
+        d.conflict = d.ip.is_some_and(|ip| conflicts.iter().any(|c| c.ip == ip));
+        rec.conflict = d.conflict;
         d.alias = rec.alias.clone().unwrap_or_default();
         d.new = !known && !first_scan;
         d.ignored = rec.ignored;
         d.first_seen = rec.first_seen.clone();
+    }
+    if opts.update_store {
+        for mac in conflicts.iter().flat_map(|c| &c.macs) {
+            if let Some(r) = st.data.devices.get_mut(mac) {
+                r.conflict = true;
+            }
+        }
     }
     devices.sort_by_key(Device::sort_key);
     let partial = opts.partial();
@@ -265,7 +300,13 @@ fn finish(
         duration: started.elapsed(),
         migrated,
         partial,
+        conflicts,
     })
+}
+
+/// Der Speicher kennt das andere Gerät noch mit genau dieser IP (sonst hat es inzwischen eine neue).
+fn seen_elsewhere(devices: &BTreeMap<String, Record>, key: &str, ip: Ipv4Addr) -> bool {
+    devices.get(key).is_some_and(|r| r.ip == Some(ip))
 }
 
 /// Gespeicherte Geräte des aktuellen Netzes (ohne Sperre zu halten, ohne etwas anzulegen)

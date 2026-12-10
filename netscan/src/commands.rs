@@ -40,9 +40,12 @@ pub fn run_scan_with(
     });
     ui::status("");
     let out = res?;
+    let s = style();
     if let Some(msg) = &out.migrated {
-        let s = style();
         eprintln!("{}{msg}{}", s.yellow, s.reset);
+    }
+    for c in &out.conflicts {
+        eprintln!("{}warning: {} is used by {} devices: {}{}", s.red, c.ip, c.macs.len(), c.macs.join(", "), s.reset);
     }
     Ok(out)
 }
