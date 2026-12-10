@@ -29,6 +29,7 @@ onBeforeUnmount(() => window.removeEventListener('mousemove', onMove))
 
 const items: { view: View; label: string; icon: string }[] = [
   { view: 'devices', label: 'Devices', icon: 'devices' },
+  { view: 'expected', label: 'Expected', icon: 'expect' },
   { view: 'networks', label: 'Networks', icon: 'networks' },
   { view: 'history', label: 'History', icon: 'history' },
   { view: 'compare', label: 'Compare', icon: 'compare' },

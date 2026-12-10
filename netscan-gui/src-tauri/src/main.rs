@@ -10,7 +10,16 @@ mod dto;
 fn main() {
     tauri::Builder::default()
         .manage(commands::AppState::default())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
+            commands::expected,
+            commands::expect_add,
+            commands::expect_remove,
+            commands::expect_confirm,
+            commands::free_ips,
+            commands::export_data,
+            commands::import_data,
             commands::overview,
             commands::devices,
             commands::filter_keys,

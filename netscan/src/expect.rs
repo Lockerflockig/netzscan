@@ -173,6 +173,43 @@ pub fn apply_ok(st: &mut NetworkStore, name: &str, key: &str, now: &str) {
     }
 }
 
+/// Wertet alle (bzw. die genannten) Einträge aus und bestätigt die passenden ([`apply_ok`]).
+pub fn check_all(
+    st: &mut NetworkStore,
+    names: &[String],
+    conflicts: &[Conflict],
+    own_key: Option<&str>,
+    now: &str,
+) -> Vec<(Expected, Status)> {
+    let rows: Vec<(Expected, Status)> = st
+        .expected
+        .iter()
+        .filter(|e| names.is_empty() || names.iter().any(|n| n.eq_ignore_ascii_case(&e.name)))
+        .map(|e| (e.clone(), evaluate(e, &st.devices, &st.last_scan, conflicts, own_key, st.gateway)))
+        .collect();
+    for (e, status) in &rows {
+        if let Status::Ok { key } = status {
+            apply_ok(st, &e.name, key, now);
+        }
+    }
+    rows
+}
+
+/// Konflikte aus dem gespeicherten Stand (Geräte mit `conflict`, die beim letzten Scan da waren).
+pub fn stored_conflicts(st: &NetworkStore) -> Vec<Conflict> {
+    let mut by_ip: BTreeMap<Ipv4Addr, Vec<String>> = BTreeMap::new();
+    for (k, r) in &st.devices {
+        if r.conflict
+            && let Some(ip) = r.ip
+            && !st.last_scan.is_empty()
+            && r.last_seen >= st.last_scan
+        {
+            by_ip.entry(ip).or_default().push(k.clone());
+        }
+    }
+    by_ip.into_iter().map(|(ip, macs)| Conflict { ip, macs }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +339,16 @@ mod tests {
         assert!(st.expected.iter().all(|e| e.done.as_deref() == Some("2026-12-10 09:05")));
         apply_ok(&mut st, "HV-Server 3", "k1", "2026-12-10 10:00");
         assert_eq!(st.expected[0].done.as_deref(), Some("2026-12-10 09:05"), "erste Bestätigung bleibt");
+    }
+
+    #[test]
+    fn stored_conflicts_only_from_last_scan() {
+        let mut st = store();
+        st.last_scan = SCAN.into();
+        st.devices.insert("a".into(), Record { conflict: true, ..rec(5, SCAN, SCAN) });
+        st.devices.insert("b".into(), Record { conflict: true, ..rec(5, SCAN, SCAN) });
+        st.devices.insert("c".into(), Record { conflict: true, ..rec(6, SCAN, "2026-12-01 10:00") });
+        let c = stored_conflicts(&st);
+        assert_eq!(c, vec![Conflict { ip: ip(5), macs: vec!["a".into(), "b".into()] }]);
     }
 }

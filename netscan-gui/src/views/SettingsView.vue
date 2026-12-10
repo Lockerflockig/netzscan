@@ -4,8 +4,39 @@ import { computed, onMounted, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import { api, message } from '../api'
 import { formatPorts, parsePorts } from '../logic'
-import { app, attempt, loadCategories, settings, toast, type Transparency } from '../state'
-import type { Info } from '../types'
+import { app, attempt, loadCategories, loadDevices, loadOverview, settings, toast, type Transparency } from '../state'
+import type { ImportReport, Info } from '../types'
+
+// Automatischer Scan
+const intervals = [
+  { value: 0, label: 'Off' },
+  { value: 60, label: 'every minute' },
+  { value: 120, label: 'every 2 minutes' },
+  { value: 300, label: 'every 5 minutes' },
+  { value: 900, label: 'every 15 minutes' },
+]
+
+// Export / Import (Dateiauswahl im Systemdialog)
+const withHistory = ref(false)
+const pending = ref<{ path: string; report: ImportReport } | null>(null)
+async function doExport() {
+  const n = await attempt(() => api.exportData(withHistory.value))
+  if (n != null) toast(`Exported ${n} devices.`)
+}
+async function preview() {
+  pending.value = (await attempt(() => api.importData(true))) ?? null
+}
+async function doImport() {
+  if (!pending.value) return
+  const res = await attempt(() => api.importData(false, pending.value!.path))
+  pending.value = null
+  if (!res) return
+  const r = res.report
+  toast(`Imported: ${r.devices_added} new devices, ${r.devices_merged} merged, ${r.expected_added} expected, ${r.filters_added} filters.`)
+  await loadOverview()
+  await loadDevices()
+  await loadCategories()
+}
 
 const info = ref<Info | null>(null)
 onMounted(async () => {
@@ -87,6 +118,39 @@ async function save() {
         <input v-model="settings.sidebarAutoHide" type="checkbox" />
         Fold the sidebar automatically (it opens when the mouse comes near the left edge)
       </label>
+    </section>
+
+    <section class="panel block">
+      <h2>Automatic scan</h2>
+      <p class="muted">Scans the current network while this window is open and tells you about new devices, expected devices that showed up and IP conflicts.</p>
+      <div class="row">
+        <label class="inline">Scan
+          <select v-model.number="settings.autoScan" class="input" aria-label="Scan interval">
+            <option v-for="i in intervals" :key="i.value" :value="i.value">{{ i.label }}</option>
+          </select>
+        </label>
+        <label class="check"><input v-model="settings.notify" type="checkbox" /> Show a system notification</label>
+      </div>
+    </section>
+
+    <section class="panel block">
+      <h2>Export and import</h2>
+      <p class="muted">Take your devices, own names, ignore list, expected devices, saved filters and port categories to another computer (Linux or Windows). Importing merges: nothing here is overwritten.</p>
+      <div class="row">
+        <label class="check"><input v-model="withHistory" type="checkbox" /> Include saved scans</label>
+        <button class="btn" @click="doExport"><Icon name="download" />Export…</button>
+        <button class="btn" @click="preview"><Icon name="upload" />Import…</button>
+      </div>
+      <div v-if="pending" class="import-preview">
+        <p><b>{{ pending.path }}</b> would add {{ pending.report.networks_added }} networks, {{ pending.report.devices_added }} devices (and update {{ pending.report.devices_merged }}), {{ pending.report.expected_added }} expected devices, {{ pending.report.filters_added }} filters, {{ pending.report.categories_added }} port categories and {{ pending.report.snapshots_added }} saved scans.</p>
+        <ul v-if="pending.report.skipped.length" class="muted">
+          <li v-for="s in pending.report.skipped" :key="s">kept here: {{ s }}</li>
+        </ul>
+        <div class="row">
+          <button class="btn primary" @click="doImport">Import</button>
+          <button class="btn ghost" @click="pending = null">Cancel</button>
+        </div>
+      </div>
     </section>
 
     <section class="panel block">
@@ -255,5 +319,19 @@ dt {
 dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+.inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.import-preview {
+  border-left: 3px solid var(--accent);
+  padding: 4px 12px;
+  margin-top: 10px;
+}
+.import-preview ul {
+  margin: 6px 0;
+  padding-left: 18px;
 }
 </style>

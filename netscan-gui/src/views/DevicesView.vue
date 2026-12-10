@@ -174,6 +174,7 @@ function useSaved(name: string) {
                     <span class="dot" :class="{ off: !d.online }" :title="d.online ? 'online' : 'offline'" />
                     <span class="label">{{ label(d) || '–' }}</span>
                     <span v-if="d.isNew" class="chip new"><span class="glyph added" aria-hidden="true">+</span>New</span>
+                    <span v-if="d.conflict" class="chip conflict" title="Another device answers on the same IP"><span class="glyph" aria-hidden="true">!</span>IP conflict</span>
                     <span v-if="d.gateway" class="chip">Gateway</span>
                     <span v-if="d.own" class="chip">This device</span>
                     <span v-if="d.ignored" class="chip">Ignored</span>
@@ -202,7 +203,8 @@ function useSaved(name: string) {
             <span class="tile-head">
               <span class="dot" :class="{ off: !d.online }" />
               <b>{{ label(d) || '–' }}</b>
-              <span v-if="d.isNew" class="chip new" style="margin-left: auto"><span class="glyph added">+</span>New</span>
+              <span v-if="d.conflict" class="chip conflict" style="margin-left: auto"><span class="glyph">!</span>IP conflict</span>
+              <span v-else-if="d.isNew" class="chip new" style="margin-left: auto"><span class="glyph added">+</span>New</span>
               <span v-else-if="d.gateway" class="chip" style="margin-left: auto">Gateway</span>
               <span v-else-if="d.own" class="chip" style="margin-left: auto">You</span>
             </span>

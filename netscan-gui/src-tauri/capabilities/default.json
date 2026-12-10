@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Hauptfenster: nur die Grundfunktionen von Tauri, keine Datei- oder Shell-Rechte.",
+  "description": "Hauptfenster: Grundfunktionen, Datei-Dialoge (Export/Import, Pfad geht an netscan) und Benachrichtigungen. Keine Shell-, keine freien Dateirechte.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save", "notification:default"]
 }

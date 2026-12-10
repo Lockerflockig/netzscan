@@ -15,6 +15,9 @@ import type {
   ScanRequest,
   ScanSummary,
   SnapshotInfo,
+  ExpectedRow,
+  FreeIp,
+  ImportReport,
 } from './types'
 import { parsePorts } from './logic'
 
@@ -45,6 +48,7 @@ function dev(p: Partial<DeviceRow> & { ip: string; mac: string }): DeviceRow {
     rttMs: 2.1,
     openPorts: [],
     portsChecked: '',
+    conflict: false,
     ...p,
   }
 }
@@ -56,7 +60,10 @@ const home: DeviceRow[] = [
   dev({ ip: '192.168.178.31', mac: 'a2:5f:91:0c:3e:77', name: 'macbook-pro', own: true, randomMac: true, rttMs: null }),
   dev({ ip: '192.168.178.40', mac: '8c:79:f5:21:9a:c4', vendor: 'Samsung Electronics Co.,Ltd', name: 'living-room-tv' }),
   dev({ ip: '192.168.178.44', mac: '48:a6:b8:70:1d:5e', vendor: 'Sonos, Inc.', name: 'speaker-kitchen' }),
-  dev({ ip: '192.168.178.52', mac: '3c:52:82:4f:a0:13', vendor: 'Hewlett Packard', name: 'printer' }),
+  dev({ ip: '192.168.178.52', mac: '3c:52:82:4f:a0:13', vendor: 'Hewlett Packard', name: 'printer', conflict: true }),
+  dev({ ip: '192.168.178.52', mac: '00:25:90:aa:52:52', vendor: 'Super Micro Computer, Inc.', name: '', alias: '', isNew: true, firstSeen: NOW, conflict: true }),
+  dev({ ip: '192.168.178.74', mac: '3c:ec:ef:47:00:03', vendor: 'Super Micro Computer, Inc.', name: 'hv-node-3', isNew: true, firstSeen: NOW, rttMs: 0.6 }),
+  dev({ ip: '192.168.178.48', mac: '3c:ec:ef:48:00:04', vendor: 'Super Micro Computer, Inc.', name: 'hv-node-4', alias: 'HV-Server 4', isNew: true, firstSeen: NOW, rttMs: 0.5 }),
   dev({ ip: '192.168.178.61', mac: '24:6f:28:b1:05:e9', vendor: 'Espressif Inc.', name: 'esp-plug-03', isNew: true, firstSeen: NOW }),
   dev({ ip: '192.168.178.77', mac: 'da:14:6e:02:c8:31', name: 'pixel-phone', randomMac: true, lastSeen: NOW }),
   dev({ ip: '192.168.178.80', mac: '8c:8d:28:5a:11:f0', vendor: 'Intel Corporate', name: 'thinkpad', online: false, lastSeen: stamp(2950) }),
@@ -130,6 +137,13 @@ let categories: Category[] = [
 const SERVICES: Record<number, string> = { 22: 'ssh', 53: 'dns', 80: 'http', 139: 'netbios', 443: 'https', 445: 'smb', 631: 'ipp', 1400: 'sonos', 5000: 'http-alt', 8008: 'cast', 8009: 'cast', 9100: 'jetdirect' }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+let expectedList: ExpectedRow[] = [
+  { name: 'HV-Server 3', ip: '192.168.178.47', mac: null, note: 'Rack 2, from Jan', created: stamp(30), done: null, status: 'elsewhere', matchKey: '3c:ec:ef:47:00:03', matchIp: '192.168.178.74', matchLabel: 'hv-node-3' },
+  { name: 'HV-Server 4', ip: '192.168.178.48', mac: '3c:ec:ef:48:00:04', note: '', created: stamp(30), done: stamp(3), status: 'ok', matchKey: '3c:ec:ef:48:00:04', matchIp: null, matchLabel: 'HV-Server 4' },
+  { name: 'Backup-Node', ip: '192.168.178.52', mac: null, note: '', created: stamp(20), done: null, status: 'conflict', matchKey: null, matchIp: null, matchLabel: '' },
+  { name: 'Storage 1', ip: '192.168.178.60', mac: null, note: 'arrives Friday', created: stamp(10), done: null, status: 'missing', matchKey: null, matchIp: null, matchLabel: '' },
+]
+
 let cancelScan = false
 let cancelPorts = false
 
@@ -169,7 +183,11 @@ export const mockApi = {
       onEvent({ kind: 'names', count: list.length })
       await sleep(500)
     }
-    return { networkId: 'gw-3c-a6-2f-1a-08-11', label: 'Home', found: list.length, new: 2, offline: 2, durationMs: 3400, partial: req.skipKnown || !!req.rangeFrom, complete: !cancelScan, firstScan: false, note: '', migrated: null }
+    return {
+      networkId: 'gw-3c-a6-2f-1a-08-11', label: 'Home', found: list.length, new: 2, offline: 2, durationMs: 3400,
+      partial: req.skipKnown || !!req.rangeFrom, complete: !cancelScan, firstScan: false, note: '', migrated: null,
+      conflicts: [{ ip: '192.168.178.52', macs: ['00:25:90:aa:52:52', '3c:52:82:4f:a0:13'] }], expectedOk: [],
+    }
   },
   async cancelScan() {
     cancelScan = true
@@ -235,6 +253,43 @@ export const mockApi = {
   },
   async cancelPorts() {
     cancelPorts = true
+  },
+  async expected(_networkId: string): Promise<ExpectedRow[]> {
+    return structuredClone(expectedList)
+  },
+  async expectAdd(_networkId: string, name: string, ip: string, mac: string, note: string): Promise<ExpectedRow[]> {
+    if (expectedList.some((e) => e.name.toLowerCase() === name.trim().toLowerCase())) throw `'${name}' is already expected`
+    if (!/^192\.168\.178\.(\d+)$/.test(ip)) throw `${ip} is not a device address in this network (192.168.178.0/24)`
+    const at = home.find((d) => d.ip === ip && d.online)
+    expectedList.push({ name: name.trim(), ip, mac: mac || null, note, created: NOW, done: null, status: at ? 'taken' : 'missing', matchKey: at?.key ?? null, matchIp: null, matchLabel: at ? at.alias || at.name : '' })
+    return structuredClone(expectedList)
+  },
+  async expectRemove(_networkId: string, name: string): Promise<ExpectedRow[]> {
+    expectedList = expectedList.filter((e) => e.name !== name)
+    return structuredClone(expectedList)
+  },
+  async expectConfirm(networkId: string): Promise<ExpectedRow[]> {
+    return this.expected(networkId)
+  },
+  async freeIps(_networkId: string, all: boolean): Promise<FreeIp[]> {
+    const used = new Set(home.filter((d) => d.online || !all).map((d) => d.ip))
+    const out: FreeIp[] = []
+    for (let i = 1; i < 255; i++) {
+      const ip = `192.168.178.${i}`
+      if (used.has(ip)) continue
+      const off = home.find((d) => d.ip === ip)
+      out.push({ ip, last_seen: off ? off.lastSeen : null })
+    }
+    return out
+  },
+  async exportData(_history: boolean): Promise<number | null> {
+    return home.length
+  },
+  async importData(dryRun: boolean, path?: string): Promise<{ path: string; report: ImportReport } | null> {
+    return { path: path ?? 'netscan-export-demo.json', report: { networks_added: 0, devices_added: dryRun ? 3 : 0, devices_merged: 12, expected_added: 1, filters_added: 1, categories_added: 0, snapshots_added: 0, skipped: ["3c:52:82:4f:a0:13 is called 'printer' here and 'HP Lager' in the file – kept 'printer'"] } }
+  },
+  async notify(title: string, body: string) {
+    console.info('notification:', title, body)
   },
   async info(): Promise<Info> {
     return { version: '0.1.0 (demo)', probePath: '/usr/local/libexec/netscan/netscan-probe', probeFound: true, configPath: '~/.config/netscan/config.toml', portsPath: '~/.config/netscan/ports.toml', stateDir: '~/.local/state/netscan', historyKeep: 10 }

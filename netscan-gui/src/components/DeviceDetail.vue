@@ -6,7 +6,7 @@ import { api } from '../api'
 import { ago, label, serviceName, shortTime, vendorLabel } from '../logic'
 import { openMenuAt } from '../menu'
 import { deviceMenu } from '../deviceMenu'
-import { app, setAlias, setIgnored, wake } from '../state'
+import { app, setAlias, setIgnored, testDevice, wake } from '../state'
 import type { DeviceRow } from '../types'
 
 const props = defineProps<{ device: DeviceRow }>()
@@ -51,6 +51,10 @@ function portMenu() {
       </div>
       <button class="btn ghost icon" aria-label="Close details" @click="app.selectedKey = ''"><Icon name="close" /></button>
     </header>
+
+    <div v-if="device.conflict" class="conflict-note" role="alert">
+      <b>! IP conflict</b> – another device answers on {{ device.ip }} too. Check the device list for the second MAC.
+    </div>
 
     <label class="field">
       <span class="faint">Own name</span>
@@ -106,6 +110,7 @@ function portMenu() {
     </section>
 
     <div class="actions">
+      <button class="btn" :disabled="!device.ip || app.scan.running" title="Does it answer? Which ports are open?" @click="testDevice(device)"><Icon name="test" />Test</button>
       <button class="btn" :disabled="!device.mac" @click="wake(device)"><Icon name="power" />Wake on LAN</button>
       <button v-if="!device.ignored" class="btn" :disabled="device.own" @click="setIgnored([device.key], true)"><Icon name="eyeOff" />Ignore</button>
       <button v-else class="btn" @click="setIgnored([device.key], false)"><Icon name="eye" />Stop ignoring</button>
@@ -114,6 +119,15 @@ function portMenu() {
 </template>
 
 <style scoped>
+.conflict-note {
+  border: 1px solid var(--gone);
+  border-left-width: 3px;
+  padding: 8px 10px;
+  color: var(--text);
+}
+.conflict-note b {
+  color: var(--gone);
+}
 .detail {
   display: flex;
   flex-direction: column;

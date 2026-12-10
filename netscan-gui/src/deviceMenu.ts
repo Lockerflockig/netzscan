@@ -2,7 +2,7 @@
 
 import { formatPorts, label, vendorLabel } from './logic'
 import type { MenuItem } from './menu'
-import { app, copy, scanPorts, setIgnored, settings, wake } from './state'
+import { app, copy, scanPorts, setIgnored, settings, testDevice, wake } from './state'
 import type { DeviceRow } from './types'
 
 function short(ports: number[]): string {
@@ -30,6 +30,7 @@ export function deviceMenu(d: DeviceRow): MenuItem[] {
   return [
     { head: name },
     { label: 'Details', icon: 'devices', action: () => (app.selectedKey = d.key) },
+    { label: 'Test', hint: 'answers? ports?', icon: 'test', disabled: !d.ip, action: () => testDevice(d) },
     {
       label: 'Rename…',
       icon: 'pencil',

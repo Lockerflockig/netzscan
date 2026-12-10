@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use netscan::device::Device;
+use netscan::expect::{Expected, Status};
 use netscan::history::{self, Snapshot};
 use netscan::sanitize::clean;
 use netscan::store::{NetworkStore, Record};
@@ -40,6 +41,8 @@ pub struct DeviceRow {
     pub rtt_ms: Option<f32>,
     pub open_ports: Vec<u16>,
     pub ports_checked: String,
+    /// Ein anderes Gerät hat (beim letzten Scan) dieselbe IP.
+    pub conflict: bool,
 }
 
 /// Was für die Zeilen eines gespeicherten Netzes zusätzlich gebraucht wird.
@@ -89,6 +92,7 @@ pub fn rows_from_store(st: &NetworkStore, ctx: &RowContext) -> Vec<DeviceRow> {
                 rtt_ms: ctx.rtt.get(key).copied(),
                 open_ports: r.open_ports.clone(),
                 ports_checked: r.ports_checked.clone(),
+                conflict: r.conflict && is_online(st, r),
                 mac,
             }
         })
@@ -119,6 +123,7 @@ pub fn row_from_device(d: &Device) -> DeviceRow {
         rtt_ms: d.rtt_ms,
         open_ports: Vec::new(),
         ports_checked: String::new(),
+        conflict: d.conflict,
     }
 }
 
@@ -138,7 +143,63 @@ pub fn device_from_row(r: &DeviceRow) -> Device {
         new: r.is_new,
         ignored: r.ignored,
         offline: !r.online,
+        conflict: r.conflict,
     }
+}
+
+/// Ein erwartetes Gerät mit Ergebnis des Abgleichs.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedRow {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub mac: Option<String>,
+    pub note: String,
+    pub created: String,
+    pub done: Option<String>,
+    /// ok | elsewhere | taken | conflict | missing
+    pub status: String,
+    /// Das gefundene Gerät (ok, elsewhere, taken).
+    pub match_key: Option<String>,
+    /// Bei „elsewhere“: wo es tatsächlich ist.
+    pub match_ip: Option<Ipv4Addr>,
+    /// Anzeigename des gefundenen Geräts (eigener Name, sonst gefundener Name, sonst Hersteller).
+    pub match_label: String,
+}
+
+pub fn expected_rows(st: &NetworkStore, rows: &[(Expected, Status)]) -> Vec<ExpectedRow> {
+    rows.iter()
+        .map(|(e, s)| {
+            let (status, key, ip) = match s {
+                Status::Ok { key } => ("ok", Some(key.clone()), None),
+                Status::Elsewhere { key, ip } => ("elsewhere", Some(key.clone()), Some(*ip)),
+                Status::Taken { key } => ("taken", Some(key.clone()), None),
+                Status::Conflict => ("conflict", None, None),
+                Status::Missing => ("missing", None, None),
+            };
+            let label = key
+                .as_ref()
+                .and_then(|k| st.devices.get(k))
+                .map(|r| {
+                    let alias = r.alias.clone().unwrap_or_default();
+                    let pick = [alias, r.name.clone(), short_vendor(&r.vendor)];
+                    clean(pick.into_iter().find(|x| !x.is_empty()).as_deref().unwrap_or_default())
+                })
+                .unwrap_or_default();
+            ExpectedRow {
+                name: clean(&e.name),
+                ip: e.ip,
+                mac: e.mac.clone(),
+                note: clean(&e.note),
+                created: e.created.clone(),
+                done: e.done.clone(),
+                status: status.into(),
+                match_key: key,
+                match_ip: ip,
+                match_label: label,
+            }
+        })
+        .collect()
 }
 
 /// Ein gespeichertes Netz in der Übersicht.
@@ -361,6 +422,9 @@ pub struct ScanSummary {
     pub first_scan: bool,
     pub note: String,
     pub migrated: Option<String>,
+    pub conflicts: Vec<netscan::conflict::Conflict>,
+    /// Erwartete Geräte, die mit diesem Scan bestätigt wurden (für Benachrichtigungen).
+    pub expected_ok: Vec<String>,
 }
 
 /// Fortschritt einer Port-Prüfung.
@@ -502,5 +566,47 @@ mod tests {
         assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"kind":"host","ip":"10.0.0.2","mac":"aa","vendor":"X"}"#);
         let p = PortEvent::Checked { done: 1, total: 2 };
         assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"kind":"checked","done":1,"total":2}"#);
+    }
+
+    #[test]
+    fn device_row_has_conflict() {
+        let mut st = NetworkStore { last_scan: "2026-12-10 09:00".into(), ..Default::default() };
+        st.devices.insert(
+            "aa:bb:cc:dd:ee:01".into(),
+            Record { conflict: true, ..rec("2026-12-01 10:00", "2026-12-10 09:00", 5) },
+        );
+        let rows = rows_from_store(&st, &RowContext::default());
+        assert!(rows[0].conflict);
+        let d = netscan::device::Device { conflict: true, ..Default::default() };
+        assert!(row_from_device(&d).conflict);
+    }
+
+    #[test]
+    fn expected_rows_carry_status() {
+        use netscan::expect::{Expected, Status};
+        let mut st = NetworkStore::default();
+        st.devices.insert("k1".into(), Record { alias: Some("NAS".into()), ..rec("a", "b", 74) });
+        let e = Expected {
+            name: "HV-Server 3".into(),
+            ip: Ipv4Addr::new(10, 0, 0, 47),
+            mac: None,
+            note: "Rack 2".into(),
+            created: "2026-12-10 08:00".into(),
+            done: None,
+        };
+        let rows = expected_rows(
+            &st,
+            &[
+                (e.clone(), Status::Elsewhere { key: "k1".into(), ip: Ipv4Addr::new(10, 0, 0, 74) }),
+                (e, Status::Missing),
+            ],
+        );
+        assert_eq!(rows[0].status, "elsewhere");
+        assert_eq!(rows[0].match_key.as_deref(), Some("k1"));
+        assert_eq!(rows[0].match_ip, Some(Ipv4Addr::new(10, 0, 0, 74)));
+        assert_eq!(rows[0].match_label, "NAS");
+        assert_eq!(rows[1].status, "missing");
+        assert_eq!(rows[1].match_key, None);
+        assert_eq!(serde_json::to_value(&rows[0]).unwrap()["matchIp"], "10.0.0.74");
     }
 }

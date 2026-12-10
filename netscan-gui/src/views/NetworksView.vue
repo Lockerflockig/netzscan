@@ -1,12 +1,14 @@
 <script setup lang="ts">
 // Alle bekannten Netze: umbenennen, Skip-Modus, zu Geräten oder Verlauf springen.
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import Icon from '../components/Icon.vue'
+import IpGrid from '../components/IpGrid.vue'
 import { api } from '../api'
 import { ago, shortTime } from '../logic'
 import { app, attempt, loadOverview, selectNetwork, toast } from '../state'
 import type { NetworkSummary } from '../types'
 
+const chosen = computed(() => app.overview?.networks.find((n) => n.id === app.networkId) ?? null)
 const editing = ref('')
 const draft = ref('')
 
@@ -69,6 +71,7 @@ async function open(n: NetworkSummary, view: 'devices' | 'history') {
         </div>
       </article>
     </div>
+    <IpGrid v-if="chosen" :net="chosen.net" :devices="app.devices" :gateway="chosen.gateway" />
   </div>
 </template>
 

@@ -4,9 +4,9 @@
 import { reactive, watch } from 'vue'
 import { api, message } from './api'
 import { DEFAULT_HIDE, type HideOptions, type SortKey } from './logic'
-import type { Category, DeviceRow, OpenPort, Overview, ScanRequest, ScanSummary } from './types'
+import type { Category, DeviceRow, ExpectedRow, OpenPort, Overview, ScanRequest, ScanSummary } from './types'
 
-export type View = 'devices' | 'networks' | 'history' | 'compare' | 'settings'
+export type View = 'devices' | 'expected' | 'networks' | 'history' | 'compare' | 'settings'
 /** off = deckend; background = nur der Fensterhintergrund verschwindet; glass = Panels durchscheinend. */
 export type Transparency = 'off' | 'background' | 'glass'
 export type DeviceView = 'table' | 'tiles' | 'vendor'
@@ -18,6 +18,10 @@ export interface Settings {
   /** Deckkraft der Panels in Prozent (nur glass). */
   panelOpacity: number
   sidebarAutoHide: boolean
+  /** Automatisch scannen, solange das Fenster offen ist: Sekunden, 0 = aus. */
+  autoScan: number
+  /** Systembenachrichtigung bei neuen Geräten / bestätigten Erwartungen. */
+  notify: boolean
   deviceView: DeviceView
   sort: SortKey
   sortDesc: boolean
@@ -30,6 +34,8 @@ const DEFAULTS: Settings = {
   backgroundOpacity: 0,
   panelOpacity: 78,
   sidebarAutoHide: true,
+  autoScan: 0,
+  notify: true,
   deviceView: 'table',
   sort: 'ip',
   sortDesc: false,
@@ -96,6 +102,7 @@ export const app = reactive({
   portDialog: '',
   /** Hochzählen setzt den Fokus ins Namensfeld der Detailansicht. */
   focusAlias: 0,
+  expected: [] as ExpectedRow[],
 })
 
 let toastId = 0
@@ -179,7 +186,37 @@ export async function runScan(overrides: Partial<ScanRequest> = {}): Promise<Sca
   toast(`${summary.complete ? 'Scan finished' : 'Scan stopped'}: ${parts.join(' · ')}${summary.partial ? ' (partial scan)' : ''}`)
   if (summary.migrated) toast(summary.migrated)
   if (summary.note) toast(summary.note)
+  for (const c of summary.conflicts) toast(`IP conflict: ${c.ip} is used by ${c.macs.length} devices (${c.macs.join(', ')})`, 'error')
+  for (const name of summary.expectedOk) toast(`✓ ${name} is there as expected`)
+  await loadExpected()
   return summary
+}
+
+export async function loadExpected() {
+  if (!app.networkId) return
+  app.expected = (await attempt(() => api.expected(app.networkId))) ?? []
+}
+
+/** Kurztest: nur diese IP scannen (Erreichbarkeit, Antwortzeit), dann alle Port-Kategorien. */
+export async function testDevice(d: DeviceRow) {
+  if (!d.ip) return toast('This device has no IPv4 address.', 'error')
+  const s = await runScan({ rangeFrom: d.ip, rangeTo: d.ip, skipKnown: false, noHistory: true })
+  if (!s) return
+  const now = app.devices.find((x) => x.key === d.key) ?? d
+  toast(s.found > 0 && now.online ? `${d.ip} answers${now.rttMs != null ? ` (${now.rttMs.toFixed(1)} ms)` : ''}` : `${d.ip} does not answer`, s.found > 0 ? 'info' : 'error')
+  await scanPorts(now, app.categories.map((c) => c.name))
+}
+
+/** Ein Durchlauf des automatischen Scans mit Benachrichtigung. */
+export async function autoScanOnce() {
+  if (app.scan.running) return
+  const s = await runScan({ rangeFrom: '', rangeTo: '', skipKnown: false })
+  if (!s || !settings.notify) return
+  const lines: string[] = []
+  if (s.new) lines.push(`${s.new} new device${s.new > 1 ? 's' : ''}`)
+  lines.push(...s.expectedOk.map((n) => `${n} is there as expected`))
+  if (s.conflicts.length) lines.push(`IP conflict on ${s.conflicts.map((c) => c.ip).join(', ')}`)
+  if (lines.length) await attempt(() => api.notify(`netscan · ${s.label}`, lines.join('\n')))
 }
 
 /** Ports eines Geräts prüfen: Kategorien und/oder eigene Angabe („22, 8000-8100“). */

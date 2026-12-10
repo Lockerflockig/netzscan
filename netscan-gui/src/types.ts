@@ -21,6 +21,8 @@ export interface DeviceRow {
   rttMs: number | null
   openPorts: number[]
   portsChecked: string
+  /** Ein anderes Gerät hat dieselbe IP. */
+  conflict: boolean
 }
 
 export interface NetworkSummary {
@@ -121,6 +123,39 @@ export interface ScanSummary {
   firstScan: boolean
   note: string
   migrated: string | null
+  conflicts: { ip: string; macs: string[] }[]
+  /** Erwartete Geräte, die mit diesem Scan bestätigt wurden. */
+  expectedOk: string[]
+}
+
+export interface ExpectedRow {
+  name: string
+  ip: string
+  mac: string | null
+  note: string
+  created: string
+  done: string | null
+  status: 'ok' | 'elsewhere' | 'taken' | 'conflict' | 'missing'
+  matchKey: string | null
+  matchIp: string | null
+  matchLabel: string
+}
+
+export interface FreeIp {
+  ip: string
+  /** null = nie gesehen */
+  last_seen: string | null
+}
+
+export interface ImportReport {
+  networks_added: number
+  devices_added: number
+  devices_merged: number
+  expected_added: number
+  filters_added: number
+  categories_added: number
+  snapshots_added: number
+  skipped: string[]
 }
 
 export interface Category {

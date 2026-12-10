@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { ago, DEFAULT_HIDE, formatPorts, groupByVendor, isHidden, parsePorts, shortIp, shortVendor, simpleMatch, sortDevices } from './logic'
+import { ago, compressIps, DEFAULT_HIDE, expectStatusLabel, formatPorts, groupByVendor, isHidden, parsePorts, shortIp, shortVendor, simpleMatch, sortDevices } from './logic'
 import type { DeviceRow } from './types'
 
 function dev(p: Partial<DeviceRow>): DeviceRow {
-  return { key: p.mac ?? p.ip ?? 'k', ip: null, mac: null, ip6: [], vendor: '', vendorShort: '', name: '', alias: '', firstSeen: '', lastSeen: '', online: true, ignored: false, own: false, gateway: false, isNew: false, randomMac: false, rttMs: null, openPorts: [], portsChecked: '', ...p }
+  return { key: p.mac ?? p.ip ?? 'k', ip: null, mac: null, ip6: [], vendor: '', vendorShort: '', name: '', alias: '', firstSeen: '', lastSeen: '', online: true, ignored: false, own: false, gateway: false, isNew: false, randomMac: false, rttMs: null, openPorts: [], portsChecked: '', conflict: false, ...p }
 }
 
 describe('ports', () => {
@@ -58,5 +58,20 @@ describe('time and addresses', () => {
   it('short ips inside a /24', () => {
     expect(shortIp('192.168.178.23', '192.168.178.0/24')).toBe('.23')
     expect(shortIp('10.20.1.5', '10.20.0.0/22')).toBe('10.20.1.5')
+  })
+})
+
+describe('expected', () => {
+  it('labels every status with glyph and words', () => {
+    expect(expectStatusLabel('ok')).toEqual({ glyph: '✓', text: 'as expected', tone: 'ok' })
+    expect(expectStatusLabel('elsewhere').glyph).toBe('↔')
+    expect(expectStatusLabel('taken').tone).toBe('bad')
+    expect(expectStatusLabel('conflict').text).toContain('conflict')
+    expect(expectStatusLabel('missing').tone).toBe('wait')
+  })
+
+  it('compresses free addresses into ranges', () => {
+    expect(compressIps(['192.168.1.5', '192.168.1.6', '192.168.1.7', '192.168.1.9'])).toBe('192.168.1.5-7, 192.168.1.9')
+    expect(compressIps([])).toBe('')
   })
 })

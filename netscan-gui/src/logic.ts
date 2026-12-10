@@ -190,3 +190,34 @@ const SERVICES: Record<number, string> = {
 export function serviceName(port: number): string {
   return SERVICES[port] ?? ''
 }
+
+export type ExpectStatus = 'ok' | 'elsewhere' | 'taken' | 'conflict' | 'missing'
+
+/** Zeichen, Text und Tonart für den Status eines erwarteten Geräts (immer Zeichen + Wort). */
+export function expectStatusLabel(s: ExpectStatus): { glyph: string; text: string; tone: 'ok' | 'warn' | 'bad' | 'wait' } {
+  switch (s) {
+    case 'ok':
+      return { glyph: '✓', text: 'as expected', tone: 'ok' }
+    case 'elsewhere':
+      return { glyph: '↔', text: 'found at another IP', tone: 'warn' }
+    case 'taken':
+      return { glyph: '✗', text: 'IP already used', tone: 'bad' }
+    case 'conflict':
+      return { glyph: '!', text: 'IP conflict', tone: 'bad' }
+    case 'missing':
+      return { glyph: '–', text: 'not found yet', tone: 'wait' }
+  }
+}
+
+/** `['…5', '…6', '…7', '…9']` → `'192.168.1.5-7, 192.168.1.9'` (wie `netscan free`). */
+export function compressIps(ips: string[]): string {
+  const num = (ip: string) => ip.split('.').reduce((a, b) => a * 256 + Number(b), 0)
+  const parts: string[] = []
+  for (let i = 0; i < ips.length; i++) {
+    const start = ips[i]
+    let end = start
+    while (i + 1 < ips.length && num(ips[i + 1]) === num(end) + 1) end = ips[++i]
+    parts.push(start === end ? start : `${start}-${end.split('.')[3]}`)
+  }
+  return parts.join(', ')
+}

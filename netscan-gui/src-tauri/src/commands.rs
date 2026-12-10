@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use common::protocol::ProbeEvent;
 use netscan::sanitize::clean;
-use netscan::{config, filter, history, ports, scan, store, vendor, wol};
+use netscan::{config, expect, filter, history, ports, scan, store, vendor, wol};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -178,6 +178,7 @@ fn run_scan(
     })
     .map_err(anyhow_err)?;
     let snap = &out.snapshot;
+    let expected_ok = if out.partial || !out.complete { Vec::new() } else { confirm_expected(&out)? };
     let times: BTreeMap<String, f32> = snap.devices.iter().filter_map(|d| Some((d.ident(), d.rtt_ms?))).collect();
     if let Ok(mut map) = rtt.lock() {
         map.insert(snap.network_id.clone(), times);
@@ -194,7 +195,107 @@ fn run_scan(
         first_scan: out.first_scan,
         note: clean(&snap.note),
         migrated: out.migrated.clone(),
+        conflicts: out.conflicts.clone(),
+        expected_ok,
     })
+}
+
+/// Gleicht nach einem vollständigen Scan die erwarteten Geräte ab; liefert die Namen der
+/// Einträge, die dabei zum ersten Mal bestätigt wurden.
+fn confirm_expected(out: &scan::Outcome) -> CmdResult<Vec<String>> {
+    let mut st = store::open(&out.snapshot.network_id).map_err(anyhow_err)?;
+    if st.data.expected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let before: Vec<String> = st.data.expected.iter().filter(|e| e.done.is_none()).map(|e| e.name.clone()).collect();
+    let own = out.snapshot.devices.iter().find(|d| d.own).map(netscan::device::Device::ident);
+    let rows = expect::check_all(&mut st.data, &[], &out.conflicts, own.as_deref(), &now());
+    st.save().map_err(anyhow_err)?;
+    Ok(rows.into_iter().filter(|(e, s)| s.is_ok() && before.contains(&e.name)).map(|(e, _)| clean(&e.name)).collect())
+}
+
+fn now() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// Schlüssel des eigenen Rechners, wenn `network_id` das aktuelle Netz ist.
+fn own_key_for(network_id: &str) -> Option<String> {
+    let (id, cur) = store::current_id().ok()?;
+    (id == network_id).then(|| common::netinfo::mac_of(&cur.dev).and_then(|m| common::netinfo::normalize_mac(&m)))?
+}
+
+#[tauri::command]
+pub fn expected(network_id: String) -> CmdResult<Vec<dto::ExpectedRow>> {
+    let st = store::open(&network_id).map_err(anyhow_err)?;
+    let mut data = st.data.clone();
+    let conflicts = expect::stored_conflicts(&data);
+    let rows = expect::check_all(&mut data, &[], &conflicts, own_key_for(&network_id).as_deref(), &now());
+    Ok(dto::expected_rows(&data, &rows))
+}
+
+#[tauri::command]
+pub fn expect_add(
+    network_id: String,
+    name: String,
+    ip: Ipv4Addr,
+    mac: Option<String>,
+    note: String,
+) -> CmdResult<Vec<dto::ExpectedRow>> {
+    {
+        let mut st = store::open(&network_id).map_err(anyhow_err)?;
+        let mac = mac.filter(|m| !m.trim().is_empty());
+        expect::add(&mut st.data, &name, ip, mac.as_deref(), &note, &now()).map_err(anyhow_err)?;
+        st.save().map_err(anyhow_err)?;
+    }
+    expected(network_id)
+}
+
+#[tauri::command]
+pub fn expect_remove(network_id: String, name: String) -> CmdResult<Vec<dto::ExpectedRow>> {
+    {
+        let mut st = store::open(&network_id).map_err(anyhow_err)?;
+        expect::remove(&mut st.data, &name);
+        st.save().map_err(anyhow_err)?;
+    }
+    expected(network_id)
+}
+
+/// Bestätigt „ok“-Einträge im gespeicherten Stand (übernimmt den Namen als Alias).
+#[tauri::command]
+pub fn expect_confirm(network_id: String) -> CmdResult<Vec<dto::ExpectedRow>> {
+    {
+        let mut st = store::open(&network_id).map_err(anyhow_err)?;
+        let conflicts = expect::stored_conflicts(&st.data);
+        expect::check_all(&mut st.data, &[], &conflicts, own_key_for(&network_id).as_deref(), &now());
+        st.save().map_err(anyhow_err)?;
+    }
+    expected(network_id)
+}
+
+#[tauri::command]
+pub fn free_ips(network_id: String, all: bool) -> CmdResult<Vec<netscan::free::FreeIp>> {
+    let st = store::open(&network_id).map_err(anyhow_err)?;
+    let net: common::Net4 = st.data.net.parse().map_err(err)?;
+    let own = match store::current_id() {
+        Ok((id, cur)) if id == network_id => cur.ip,
+        _ => Ipv4Addr::UNSPECIFIED,
+    };
+    Ok(netscan::free::free(&net, &st.data.devices, &st.data.last_scan, own, st.data.gateway, all))
+}
+
+#[tauri::command]
+pub fn export_data(path: String, history: bool) -> CmdResult<usize> {
+    let b = netscan::export::build(history, None).map_err(anyhow_err)?;
+    let bytes = serde_json::to_vec_pretty(&b).map_err(err)?;
+    std::fs::write(&path, bytes).map_err(|e| format!("cannot write {path}: {e}"))?;
+    Ok(b.networks.iter().map(|n| n.devices.len()).sum())
+}
+
+#[tauri::command]
+pub fn import_data(path: String, dry_run: bool) -> CmdResult<netscan::export::Report> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let b = netscan::export::parse(&bytes).map_err(anyhow_err)?;
+    netscan::export::import(&b, dry_run).map_err(anyhow_err)
 }
 
 #[tauri::command]

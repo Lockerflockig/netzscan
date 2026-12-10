@@ -7,6 +7,9 @@ import type {
   Category,
   Comparison,
   DeviceRow,
+  ExpectedRow,
+  FreeIp,
+  ImportReport,
   HistoryEntry,
   Info,
   Overview,
@@ -49,6 +52,36 @@ const tauriApi = {
   },
   cancelPorts: () => invoke<void>('cancel_ports'),
   info: () => invoke<Info>('info'),
+  expected: (networkId: string) => invoke<ExpectedRow[]>('expected', { networkId }),
+  expectAdd: (networkId: string, name: string, ip: string, mac: string, note: string) =>
+    invoke<ExpectedRow[]>('expect_add', { networkId, name, ip, mac: mac || null, note }),
+  expectRemove: (networkId: string, name: string) => invoke<ExpectedRow[]>('expect_remove', { networkId, name }),
+  expectConfirm: (networkId: string) => invoke<ExpectedRow[]>('expect_confirm', { networkId }),
+  freeIps: (networkId: string, all: boolean) => invoke<FreeIp[]>('free_ips', { networkId, all }),
+  /** Fragt per Dateidialog nach dem Ziel; `null` = abgebrochen. Ergebnis: Anzahl Geräte. */
+  async exportData(history: boolean): Promise<number | null> {
+    const { save } = await import('@tauri-apps/plugin-dialog')
+    const path = await save({ defaultPath: `netscan-export-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'netscan export', extensions: ['json'] }] })
+    if (!path) return null
+    return invoke<number>('export_data', { path, history })
+  },
+  /** Datei wählen und (mit `dryRun` nur probeweise) übernehmen; `null` = abgebrochen. */
+  async importData(dryRun: boolean, path?: string): Promise<{ path: string; report: ImportReport } | null> {
+    if (!path) {
+      const { open } = await import('@tauri-apps/plugin-dialog')
+      const picked = await open({ multiple: false, filters: [{ name: 'netscan export', extensions: ['json'] }] })
+      if (!picked || Array.isArray(picked)) return null
+      path = picked
+    }
+    const report = await invoke<ImportReport>('import_data', { path, dryRun })
+    return { path, report }
+  },
+  async notify(title: string, body: string) {
+    const n = await import('@tauri-apps/plugin-notification')
+    let ok = await n.isPermissionGranted()
+    if (!ok) ok = (await n.requestPermission()) === 'granted'
+    if (ok) n.sendNotification({ title, body })
+  },
 }
 
 const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window

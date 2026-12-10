@@ -537,28 +537,6 @@ fn print_expected(rows: &[(expect::Expected, expect::Status)], st: &store::Netwo
     Ok(())
 }
 
-/// Wertet alle (bzw. die genannten) Einträge aus und bestätigt die passenden.
-fn evaluate_expected(
-    st: &mut store::NetworkStore,
-    names: &[String],
-    conflicts: &[crate::conflict::Conflict],
-    own_key: Option<&str>,
-    now: &str,
-) -> Vec<(expect::Expected, expect::Status)> {
-    let rows: Vec<(expect::Expected, expect::Status)> = st
-        .expected
-        .iter()
-        .filter(|e| names.is_empty() || names.iter().any(|n| n.eq_ignore_ascii_case(&e.name)))
-        .map(|e| (e.clone(), expect::evaluate(e, &st.devices, &st.last_scan, conflicts, own_key, st.gateway)))
-        .collect();
-    for (e, status) in &rows {
-        if let expect::Status::Ok { key } = status {
-            expect::apply_ok(st, &e.name, key, now);
-        }
-    }
-    rows
-}
-
 pub fn expect(cmd: &ExpectCmd) -> Result<bool> {
     let now = || chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
     match cmd {
@@ -577,7 +555,7 @@ pub fn expect(cmd: &ExpectCmd) -> Result<bool> {
             let st = current_store()?;
             let own = own_key();
             let mut data = st.data.clone();
-            let rows = evaluate_expected(&mut data, &[], &[], own.as_deref(), &now());
+            let rows = expect::check_all(&mut data, &[], &expect::stored_conflicts(&st.data), own.as_deref(), &now());
             print_expected(&rows, &data, *json)?;
             Ok(true)
         }
@@ -615,7 +593,7 @@ pub fn expect(cmd: &ExpectCmd) -> Result<bool> {
                 let out = run_scan_with(&scan::Options::default(), |_| ControlFlow::Continue(()))?;
                 let own = out.snapshot.devices.iter().find(|d| d.own).map(Device::ident);
                 let mut st = current_store()?;
-                let rows = evaluate_expected(&mut st.data, names, &out.conflicts, own.as_deref(), &now());
+                let rows = expect::check_all(&mut st.data, names, &out.conflicts, own.as_deref(), &now());
                 st.save()?;
                 let missing = rows.iter().any(|(_, s)| *s == expect::Status::Missing);
                 let timed_out = deadline.is_some_and(|d| std::time::Instant::now() >= d);

@@ -380,3 +380,12 @@ input[type='range'] {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+.chip.conflict {
+  color: var(--gone);
+  border-color: var(--gone);
+}
+.chip.conflict .glyph {
+  color: var(--gone);
+  min-width: 10px;
+}

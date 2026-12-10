@@ -23,6 +23,11 @@ const paths: Record<string, string> = {
   swap: 'M7 4 3 8l4 4M3 8h14M17 12l4 4-4 4M21 16H7',
   stop: 'M7 7h10v10H7z',
   pin: 'M12 17v4M8 3h8l-1 6 3 3H6l3-3z',
+  expect: 'M10 6h10M10 12h10M10 18h10M3.5 6l1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M4 18h3',
+  test: 'M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3',
+  grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  download: 'M12 4v11M7 10l5 5 5-5M4 20h16',
+  upload: 'M12 20V9M7 14l5-5 5 5M4 4h16',
 }
 </script>
 
