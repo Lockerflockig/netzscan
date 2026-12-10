@@ -7,7 +7,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::os::fd::AsRawFd;
 use std::time::Instant;
 
 use super::wire;
@@ -101,17 +100,9 @@ pub fn own_names(from: Ipv4Addr, packet: &[u8], wanted: &HashSet<Ipv4Addr>) -> V
 }
 
 fn set_multicast_if(sock: &UdpSocket, ip: Ipv4Addr) {
-    let addr = libc::in_addr { s_addr: u32::from(ip).to_be() };
-    // SAFETY: gültiger Socket, Zeiger auf eine lokale in_addr mit passender Länge.
-    unsafe {
-        libc::setsockopt(
-            sock.as_raw_fd(),
-            libc::IPPROTO_IP,
-            libc::IP_MULTICAST_IF,
-            (&raw const addr).cast(),
-            size_of::<libc::in_addr>() as libc::socklen_t,
-        );
-    }
+    // Ohne Erfolg geht die Gruppen-Anfrage über die Standard-Schnittstelle; die direkten
+    // Anfragen an die Geräte funktionieren trotzdem.
+    let _ = socket2::SockRef::from(sock).set_multicast_if_v4(&ip);
 }
 
 #[cfg(test)]

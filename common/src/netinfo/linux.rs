@@ -1,24 +1,11 @@
-//! Netzwerk-Infos ohne Sonderrechte: Default-Route, eigene Adresse, MAC, ARP-Cache.
-//!
-//! Quellen sind `/proc/net/route`, `/proc/net/arp`, `/sys/class/net/<dev>/…` und
-//! `getifaddrs()`. Das funktioniert auf allen Linux-Distros gleich, ohne `ip`/iproute2.
+//! Linux: `/proc/net/route`, `/proc/net/arp`, `/sys/class/net/<dev>/…` und `getifaddrs()`.
+//! Das funktioniert auf allen Linux-Distros gleich, ohne `ip`/iproute2.
 
 use std::ffi::CStr;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::Net4;
-
-/// Schnittstellen, die nie gescannt werden (VPN, Container, virtuelle Brücken …).
-pub const SKIP_IFACE_PREFIXES: &[&str] =
-    &["lo", "tun", "tap", "wg", "docker", "br-", "virbr", "veth", "ppp", "vnet", "zt", "tailscale"];
-
-/// Netze mit kürzerem Präfix werden nicht ganz gescannt, sondern nur das eigene /24.
-pub const MIN_PREFIX: u8 = 22;
-
-pub fn is_skipped_iface(dev: &str) -> bool {
-    SKIP_IFACE_PREFIXES.iter().any(|p| dev.starts_with(p))
-}
+use super::{Current, is_skipped_iface, normalize_mac, scan_net};
 
 /// Eine Default-Route aus `/proc/net/route`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,29 +139,6 @@ pub fn is_ethernet(dev: &str) -> bool {
     sysfs(dev, "type").as_deref() == Some("1")
 }
 
-/// MAC als `aa:bb:cc:dd:ee:ff`. Akzeptiert `:` oder `-` als Trenner, Groß/Klein egal.
-pub fn normalize_mac(s: &str) -> Option<String> {
-    let parts: Vec<&str> = s.trim().split([':', '-']).collect();
-    if parts.len() != 6 || parts.iter().any(|p| p.len() != 2 || !p.chars().all(|c| c.is_ascii_hexdigit())) {
-        return None;
-    }
-    Some(parts.join(":").to_ascii_lowercase())
-}
-
-/// Wandelt eine MAC in 6 Bytes um.
-pub fn mac_bytes(mac: &str) -> Option<[u8; 6]> {
-    let norm = normalize_mac(mac)?;
-    let mut out = [0u8; 6];
-    for (i, part) in norm.split(':').enumerate() {
-        out[i] = u8::from_str_radix(part, 16).ok()?;
-    }
-    Some(out)
-}
-
-pub fn mac_string(b: &[u8; 6]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(":")
-}
-
 /// Sucht die MAC einer IP im ARP-Cache (Text von `/proc/net/arp`). Nur vollständige Einträge.
 pub fn parse_proc_arp(text: &str, ip: Ipv4Addr) -> Option<String> {
     const ATF_COM: u32 = 0x2;
@@ -195,17 +159,6 @@ pub fn arp_cache_mac(ip: Ipv4Addr) -> Option<String> {
     parse_proc_arp(&fs::read_to_string("/proc/net/arp").ok()?, ip)
 }
 
-/// Das aktuelle Netz, so wie netscan es scannt.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Current {
-    pub dev: String,
-    pub ip: Ipv4Addr,
-    pub prefix: u8,
-    pub net: Net4,
-    pub gateway: Option<Ipv4Addr>,
-    pub note: String,
-}
-
 /// Ermittelt Schnittstelle, Adresse und zu scannendes Netz.
 pub fn detect() -> Result<Current, String> {
     let route = default_route().ok_or("No network connection (no default route via LAN/Wi-Fi).")?;
@@ -214,17 +167,9 @@ pub fn detect() -> Result<Current, String> {
     Ok(Current { dev: route.dev, ip, prefix, net, gateway: route.gateway, note })
 }
 
-/// Welches Netz gescannt wird: das eigene, bei mehr als 1024 Adressen nur das eigene /24.
-pub fn scan_net(ip: Ipv4Addr, prefix: u8) -> (Net4, String) {
-    let own = Net4::containing(ip, prefix.min(32)).expect("prefix <= 32");
-    if prefix < MIN_PREFIX {
-        let small = Net4::containing(ip, 24).expect("24 <= 32");
-        (small, format!("Network {own} is very large – scanning only {small}."))
-    } else if prefix >= 31 {
-        (own, format!("Network {own} has no other hosts to scan."))
-    } else {
-        (own, String::new())
-    }
+/// Name dieses Rechners.
+pub fn hostname() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -261,25 +206,5 @@ tun0\t00000000\t00000000\t0001\t0\t0\t50\t00000000\t0\t0\t0
         assert_eq!(parse_proc_arp(arp, Ipv4Addr::new(192, 168, 178, 1)).as_deref(), Some("3c:a6:2f:00:11:22"));
         assert_eq!(parse_proc_arp(arp, Ipv4Addr::new(192, 168, 178, 9)), None);
         assert_eq!(parse_proc_arp(arp, Ipv4Addr::new(10, 0, 0, 1)), None);
-    }
-
-    #[test]
-    fn mac_helpers() {
-        assert_eq!(normalize_mac("B8-27-EB-12-34-56").as_deref(), Some("b8:27:eb:12:34:56"));
-        assert_eq!(normalize_mac("b8:27:eb:12:34"), None);
-        assert_eq!(normalize_mac("zz:27:eb:12:34:56"), None);
-        let b = mac_bytes("b8:27:eb:12:34:56").unwrap();
-        assert_eq!(b, [0xb8, 0x27, 0xeb, 0x12, 0x34, 0x56]);
-        assert_eq!(mac_string(&b), "b8:27:eb:12:34:56");
-    }
-
-    #[test]
-    fn large_networks_are_reduced() {
-        let ip = Ipv4Addr::new(10, 1, 2, 3);
-        assert_eq!(scan_net(ip, 24).0.to_string(), "10.1.2.0/24");
-        assert_eq!(scan_net(ip, 22).0.to_string(), "10.1.0.0/22");
-        let (n, note) = scan_net(ip, 16);
-        assert_eq!(n.to_string(), "10.1.2.0/24");
-        assert!(note.contains("10.1.0.0/16"));
     }
 }

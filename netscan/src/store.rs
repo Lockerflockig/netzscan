@@ -16,13 +16,23 @@ use common::Net4;
 use common::netinfo::{self, Current};
 use serde::{Deserialize, Serialize};
 
-/// `$XDG_STATE_HOME/netscan` bzw. `~/.local/state/netscan`.
+/// `$XDG_STATE_HOME/netscan`, sonst `~/.local/state/netscan` (Linux) bzw.
+/// `%LOCALAPPDATA%\netscan\state` (Windows).
 pub fn state_dir() -> Result<PathBuf> {
     if let Some(x) = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
         return Ok(x.join("netscan"));
     }
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).ok_or_else(|| anyhow!("HOME is not set"))?;
-    Ok(PathBuf::from(home).join(".local/state/netscan"))
+    if cfg!(windows) {
+        let local = env_dir("LOCALAPPDATA").ok_or_else(|| anyhow!("LOCALAPPDATA is not set"))?;
+        return Ok(local.join("netscan").join("state"));
+    }
+    let home = env_dir("HOME").ok_or_else(|| anyhow!("HOME is not set"))?;
+    Ok(home.join(".local/state/netscan"))
+}
+
+/// Ein Verzeichnis aus einer Umgebungsvariablen, nur wenn sie gesetzt und absolut ist.
+pub(crate) fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 fn networks_dir() -> Result<PathBuf> {

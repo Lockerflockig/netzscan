@@ -196,7 +196,7 @@ fn parse_custom(text: &str) -> Result<Vec<Category>> {
 
 /// Speichert die eigenen Kategorien (ersetzt die ganze Datei).
 pub fn save_custom(cats: &[Category]) -> Result<()> {
-    let p = path().ok_or_else(|| anyhow!("HOME is not set"))?;
+    let p = path().ok_or_else(|| anyhow!("no folder for settings (HOME or APPDATA is not set)"))?;
     if cats.len() > MAX_CATEGORIES {
         bail!("at most {MAX_CATEGORIES} own categories");
     }

@@ -43,12 +43,13 @@ fn keep_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<usize>, D
     if (1..=200).contains(&n) { Ok(Some(n)) } else { Err(serde::de::Error::custom("keep must be between 1 and 200")) }
 }
 
+/// `$XDG_CONFIG_HOME/netscan/config.toml`, sonst `~/.config/netscan/config.toml` (Linux) bzw.
+/// `%APPDATA%\netscan\config.toml` (Windows).
 pub fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("netscan/config.toml"))
+    use crate::store::env_dir;
+    let base = env_dir("XDG_CONFIG_HOME")
+        .or_else(|| if cfg!(windows) { env_dir("APPDATA") } else { env_dir("HOME").map(|h| h.join(".config")) })?;
+    Some(base.join("netscan").join("config.toml"))
 }
 
 /// Lädt die Einstellungen. Keine Datei → Standardwerte; kaputte Datei → Fehler mit Pfad.
