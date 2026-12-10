@@ -1,0 +1,72 @@
+# Baut das Windows-Setup (NSIS, pro Benutzer) und die portable ZIP-Datei.
+# Wird von ci.yml (jeder Push) und release.yml (Tags v*) aufgerufen.
+name: Windows build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            netscan-gui/src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: netscan-gui/package-lock.json
+
+      - name: Build netscan.exe
+        run: cargo build --release -p netscan
+
+      - name: Put netscan.exe and the vendor list where the setup expects them
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force netscan-gui/src-tauri/binaries, netscan-gui/src-tauri/resources | Out-Null
+          Copy-Item target/release/netscan.exe netscan-gui/src-tauri/binaries/netscan-x86_64-pc-windows-msvc.exe
+          # Herstellerliste der IEEE (öffentlich). Der Server lehnt Anfragen ohne User-Agent ab.
+          $ua = @{ 'User-Agent' = 'Mozilla/5.0 (netscan build)' }
+          for ($i = 1; $i -le 4; $i++) {
+            try {
+              Invoke-WebRequest https://standards-oui.ieee.org/oui/oui.txt -Headers $ua -OutFile netscan-gui/src-tauri/resources/oui.txt
+              break
+            } catch {
+              if ($i -eq 4) { throw }
+              Start-Sleep -Seconds (5 * $i)
+            }
+          }
+          if ((Get-Item netscan-gui/src-tauri/resources/oui.txt).Length -lt 1MB) { throw "oui.txt looks incomplete" }
+
+      - name: Build the app and the setup
+        working-directory: netscan-gui
+        run: |
+          npm ci
+          npx tauri build
+
+      - name: Portable ZIP
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP/netscan-portable"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/netscan.exe $dir
+          Copy-Item netscan-gui/src-tauri/target/release/netscan-gui.exe $dir
+          Copy-Item netscan-gui/src-tauri/resources/oui.txt $dir
+          Copy-Item docs/windows.md "$dir/README-windows.md"
+          Compress-Archive -Path "$dir/*" -DestinationPath netscan-windows-portable.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netscan-windows
+          path: |
+            netscan-gui/src-tauri/target/release/bundle/nsis/*-setup.exe
+            netscan-windows-portable.zip
+          if-no-files-found: error

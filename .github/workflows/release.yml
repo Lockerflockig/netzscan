@@ -1,0 +1,30 @@
+# Tag v* → Windows-Setup und portable ZIP bauen und als GitHub-Release veröffentlichen.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  windows:
+    uses: ./.github/workflows/windows-build.yml
+
+  publish:
+    needs: [windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: netscan-windows
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "netscan $GITHUB_REF_NAME" \
+            --notes "Windows: run the setup (no administrator rights needed) or unpack the portable ZIP. See docs/windows.md." \
+            $(find dist -type f)
