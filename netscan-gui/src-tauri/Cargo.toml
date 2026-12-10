@@ -35,3 +35,6 @@ custom-protocol = ["tauri/custom-protocol"]
 [profile.release]
 strip = true
 lto = "thin"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Registry"] }

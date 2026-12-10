@@ -510,6 +510,8 @@ pub fn cancel_ports(state: State<'_, AppState>) -> CmdResult<()> {
 #[serde(rename_all = "camelCase")]
 pub struct Info {
     pub version: &'static str,
+    /// `linux` oder `windows` – die Oberfläche zeigt danach passende Hinweise.
+    pub os: &'static str,
     pub probe_path: &'static str,
     pub probe_found: bool,
     pub config_path: Option<String>,
@@ -522,6 +524,7 @@ pub struct Info {
 pub fn info() -> Info {
     Info {
         version: env!("CARGO_PKG_VERSION"),
+        os: std::env::consts::OS,
         probe_path: netscan::probe::PROBE_PATH,
         probe_found: std::path::Path::new(netscan::probe::PROBE_PATH).is_file(),
         config_path: config::path().map(|p| p.display().to_string()),

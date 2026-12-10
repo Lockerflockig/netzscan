@@ -291,7 +291,8 @@ export const mockApi = {
   async notify(title: string, body: string) {
     console.info('notification:', title, body)
   },
+  async setGlass(_enabled: boolean): Promise<void> {},
   async info(): Promise<Info> {
-    return { version: '0.1.0 (demo)', probePath: '/usr/local/libexec/netscan/netscan-probe', probeFound: true, configPath: '~/.config/netscan/config.toml', portsPath: '~/.config/netscan/ports.toml', stateDir: '~/.local/state/netscan', historyKeep: 10 }
+    return { version: '0.1.0 (demo)', os: 'linux', probePath: '/usr/local/libexec/netscan/netscan-probe', probeFound: true, configPath: '~/.config/netscan/config.toml', portsPath: '~/.config/netscan/ports.toml', stateDir: '~/.local/state/netscan', historyKeep: 10 }
   },
 }

@@ -190,6 +190,8 @@ export interface PortResult {
 
 export interface Info {
   version: string
+  /** `linux` oder `windows` */
+  os: string
   probePath: string
   probeFound: boolean
   configPath: string | null

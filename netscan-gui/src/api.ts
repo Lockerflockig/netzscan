@@ -52,6 +52,7 @@ const tauriApi = {
   },
   cancelPorts: () => invoke<void>('cancel_ports'),
   info: () => invoke<Info>('info'),
+  setGlass: (enabled: boolean) => invoke<void>('set_glass', { enabled }),
   expected: (networkId: string) => invoke<ExpectedRow[]>('expected', { networkId }),
   expectAdd: (networkId: string, name: string, ip: string, mac: string, note: string) =>
     invoke<ExpectedRow[]>('expect_add', { networkId, name, ip, mac: mac || null, note }),

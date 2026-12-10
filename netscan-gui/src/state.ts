@@ -65,6 +65,12 @@ export function applyAppearance() {
   root.style.setProperty('--panel-alpha', String(settings.transparency === 'glass' ? settings.panelOpacity / 100 : 1))
 }
 watch(() => [settings.transparency, settings.backgroundOpacity, settings.panelOpacity], applyAppearance)
+// Unter Windows legt das System den Weichzeichner hinter das Fenster (unter Linux: der Compositor).
+watch(
+  () => settings.transparency,
+  (t) => void api.setGlass(t === 'glass').catch(() => {}),
+  { immediate: true },
+)
 
 export interface Toast {
   id: number

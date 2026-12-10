@@ -221,3 +221,11 @@ export function compressIps(ips: string[]): string {
   }
   return parts.join(', ')
 }
+
+/** Hinweis zum Weichzeichnen hinter dem Fenster, je nach Betriebssystem (`info().os`). */
+export function glassHint(os: string): string {
+  if (os === 'windows') {
+    return 'Windows blurs what is behind the window itself (Acrylic on Windows 11, a simpler blur on Windows 10). Panels stop at 45 % so text stays readable.'
+  }
+  return 'Needs a desktop with a compositor. Blur behind the window comes from the desktop (for example KWin with its blur effect, Hyprland or picom); without it the panels are just see-through. Panels stop at 45 % so text stays readable.'
+}

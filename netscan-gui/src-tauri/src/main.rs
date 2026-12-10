@@ -1,11 +1,15 @@
 //! netscan-gui – die optionale grafische Oberfläche für netscan (Tauri 2 + Vue).
 //!
 //! Die Rust-Seite ist dünn: sie ruft dieselbe Bibliothek wie die Kommandozeile auf
-//! (`netscan::scan`, `netscan::store`, …). Gescannt wird wie dort über `netscan-probe`;
-//! die Oberfläche selbst läuft ohne Sonderrechte.
+//! (`netscan::scan`, `netscan::store`, …). Gescannt wird wie dort (Linux: über `netscan-probe`,
+//! Windows: per `SendARP`); die Oberfläche selbst läuft ohne Sonderrechte.
+
+// Unter Windows ohne zusätzliches Konsolenfenster starten (nur im Release-Build).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
 mod dto;
+mod glass;
 
 fn main() {
     tauri::Builder::default()
@@ -39,6 +43,7 @@ fn main() {
             commands::scan_ports,
             commands::cancel_ports,
             commands::info,
+            glass::set_glass,
         ])
         .run(tauri::generate_context!())
         .expect("netscan-gui could not start");

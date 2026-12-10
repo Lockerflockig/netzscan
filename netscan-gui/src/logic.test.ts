@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ago, compressIps, DEFAULT_HIDE, expectStatusLabel, formatPorts, groupByVendor, isHidden, parsePorts, shortIp, shortVendor, simpleMatch, sortDevices } from './logic'
+import { ago, compressIps, DEFAULT_HIDE, expectStatusLabel, glassHint, formatPorts, groupByVendor, isHidden, parsePorts, shortIp, shortVendor, simpleMatch, sortDevices } from './logic'
 import type { DeviceRow } from './types'
 
 function dev(p: Partial<DeviceRow>): DeviceRow {
@@ -73,5 +73,13 @@ describe('expected', () => {
   it('compresses free addresses into ranges', () => {
     expect(compressIps(['192.168.1.5', '192.168.1.6', '192.168.1.7', '192.168.1.9'])).toBe('192.168.1.5-7, 192.168.1.9')
     expect(compressIps([])).toBe('')
+  })
+})
+
+describe('glassHint', () => {
+  it('explains the blur per platform', () => {
+    expect(glassHint('windows')).toContain('Windows')
+    expect(glassHint('windows')).not.toContain('compositor')
+    expect(glassHint('linux')).toContain('compositor')
   })
 })

@@ -3,7 +3,7 @@
 import { computed, onMounted, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import { api, message } from '../api'
-import { formatPorts, parsePorts } from '../logic'
+import { formatPorts, glassHint, parsePorts } from '../logic'
 import { app, attempt, loadCategories, loadDevices, loadOverview, settings, toast, type Transparency } from '../state'
 import type { ImportReport, Info } from '../types'
 
@@ -109,10 +109,7 @@ async function save() {
           <span>Panels <span class="mono faint">{{ settings.panelOpacity }} %</span></span>
           <input v-model.number="settings.panelOpacity" type="range" min="45" max="95" step="5" />
         </label>
-        <p class="faint">
-          Needs a desktop with a compositor. Blur behind the window comes from the desktop (for example KWin with its blur
-          effect, Hyprland or picom); without it the panels are just see-through. Panels stop at 45 % so text stays readable.
-        </p>
+        <p class="faint">{{ glassHint(info?.os ?? 'linux') }}</p>
       </div>
       <label class="check" style="margin-top: 8px">
         <input v-model="settings.sidebarAutoHide" type="checkbox" />
@@ -189,7 +186,8 @@ async function save() {
         <dt>Version</dt>
         <dd>{{ info.version }}</dd>
         <dt>Scanner</dt>
-        <dd class="mono">{{ info.probePath }} <span :class="info.probeFound ? 'muted' : 'err'">{{ info.probeFound ? '(installed)' : '(missing – run: cargo xtask install)' }}</span></dd>
+        <dd v-if="info.os === 'linux'" class="mono">{{ info.probePath }} <span :class="info.probeFound ? 'muted' : 'err'">{{ info.probeFound ? '(installed)' : '(missing – run: cargo xtask install)' }}</span></dd>
+        <dd v-else>built in (asks every address with SendARP, no administrator rights needed)</dd>
         <dt>Settings file</dt>
         <dd class="mono">{{ info.configPath ?? '–' }}</dd>
         <dt>Port categories</dt>
