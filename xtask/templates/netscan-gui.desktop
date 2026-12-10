@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=netscan GUI
+GenericName=Network scanner
+Comment=Devices, history and comparisons of your networks
+Exec={exec}
+Terminal=false
+Icon=network-workgroup
+StartupWMClass=netscan-gui
+Categories=Network;System;Monitor;
+Keywords=network;scan;lan;wifi;devices;ports;history;

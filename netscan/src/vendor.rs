@@ -38,7 +38,32 @@ const SYSTEM_FILES: &[&str] = &[
     "/usr/share/misc/oui.txt",
 ];
 
-/// Die eingelesene Herstellerliste: OUI (6 Hex-Zeichen, GROSS) → Herstellername.
+/// Wo nach einer Herstellerliste gesucht wird: neben dem Programm (so liefert das
+/// Windows-Setup sie mit), im Einstellungsordner, bei Nmap unter Windows, dann [`SYSTEM_FILES`].
+fn candidate_files() -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        out.push(dir.join("oui.txt"));
+        out.push(dir.join("nmap-mac-prefixes"));
+    }
+    if let Some(dir) = crate::config::path().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        out.push(dir.join("oui.txt"));
+    }
+    if cfg!(windows) {
+        for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+            if let Some(dir) = std::env::var_os(var) {
+                out.push(std::path::PathBuf::from(dir).join("Nmap").join("nmap-mac-prefixes"));
+            }
+        }
+    }
+    out.extend(SYSTEM_FILES.iter().map(std::path::PathBuf::from));
+    out
+}
+
+/// Erlaubte Präfixlängen in Hex-Zeichen: MA-L (OUI), MA-M, MA-S – aufsteigend.
+const PREFIX_LENS: [usize; 3] = [6, 7, 9];
+
+/// Die eingelesene Herstellerliste: Präfix (6, 7 oder 9 Hex-Zeichen, GROSS) → Herstellername.
 #[derive(Debug, Default)]
 pub struct Vendors {
     map: HashMap<String, String>,
@@ -47,7 +72,7 @@ pub struct Vendors {
 impl Vendors {
     /// Lädt die erste Herstellerliste des Systems, die Einträge liefert. Fertig, nichts zu tun.
     pub fn load_system() -> Vendors {
-        for path in SYSTEM_FILES {
+        for path in candidate_files() {
             if let Ok(text) = std::fs::read_to_string(path) {
                 let v = Vendors::parse(&text);
                 if !v.is_empty() {
@@ -58,7 +83,7 @@ impl Vendors {
         Vendors::default()
     }
 
-    /// Liest eine Herstellerliste im nmap-Format (`B827EB Name`) oder im IEEE-Format
+    /// Liest eine Herstellerliste im nmap-Format (`B827EB Name`, auch `0055DA0 Name` / `70B3D5123 Name`) oder im IEEE-Format
     /// (`B8-27-EB   (hex)\t\tName`, Datei `oui.txt`). Kommentare und kaputte Zeilen werden übersprungen.
     pub fn parse(text: &str) -> Vendors {
         // Im IEEE-Format zählen nur die „(hex)“-Zeilen. Die „(base 16)“-Zeile beginnt auch mit
@@ -87,7 +112,9 @@ impl Vendors {
                 (oui.to_string(), vendor)
             };
             let vendor = vendor.trim();
-            if oui.len() != 6 || !oui.chars().all(|c| c.is_ascii_hexdigit()) || vendor.is_empty() {
+            // 6 Hex-Zeichen = OUI (MA-L). Neuere nmap-Listen enthalten außerdem kleinere Blöcke mit
+            // 7 (MA-M, 28 Bit) und 9 Hex-Zeichen (MA-S, 36 Bit) – zusammen über 13 000 Einträge.
+            if !PREFIX_LENS.contains(&oui.len()) || !oui.chars().all(|c| c.is_ascii_hexdigit()) || vendor.is_empty() {
                 continue;
             }
 
@@ -96,11 +123,12 @@ impl Vendors {
         Vendors { map }
     }
 
+    /// Längster passender Präfix gewinnt: ein MA-S-Block (9 Zeichen) liegt in einem OUI, das in der
+    /// Liste nur „IEEE Registration Authority“ heißt.
     pub fn lookup(&self, mac: &str) -> Option<&str> {
         let mac = mac.trim();
         let mac = mac.replace(['-', ':'], "").to_ascii_uppercase();
-        let oui = mac.get(..6)?;
-        Some(self.map.get(oui)?.as_str())
+        PREFIX_LENS.iter().rev().find_map(|&n| self.map.get(mac.get(..n)?)).map(String::as_str)
     }
 
     /// Anzahl der Einträge. Fertig.
@@ -185,6 +213,20 @@ B827EB Raspberry Pi Foundation
         assert_eq!(v.lookup("00:11:22:33:44:55"), None, "unbekannter Hersteller");
         assert_eq!(v.lookup("b8:27"), None, "zu kurz");
         assert_eq!(v.lookup(""), None, "leer");
+    }
+
+    #[test]
+    fn longer_prefixes_win() {
+        // Auszug aus nmap-mac-prefixes: OUI des Registrars plus MA-M- und MA-S-Blöcke darin.
+        let v = Vendors::parse(
+            "0055DA Ieee Registration Authority\n0055DA0 Shinko Technos\n\
+             70B3D5 Ieee Registration Authority\n70B3D5123 Kleine Firma\n",
+        );
+        assert_eq!(v.len(), 4);
+        assert_eq!(v.lookup("00:55:da:01:02:03"), Some("Shinko Technos"), "MA-M (7 Zeichen)");
+        assert_eq!(v.lookup("70:b3:d5:12:3f:ff"), Some("Kleine Firma"), "MA-S (9 Zeichen)");
+        assert_eq!(v.lookup("70:b3:d5:99:00:00"), Some("Ieee Registration Authority"), "sonst das OUI");
+        assert_eq!(v.lookup("00:55:da"), Some("Ieee Registration Authority"), "kurze MAC: nur das OUI");
     }
 
     #[test]

@@ -1,5 +1,7 @@
 [workspace]
 members = ["common", "netscan", "netscan-probe", "xtask"]
+# Die GUI ist ein eigener Workspace (braucht WebKitGTK), siehe netscan-gui/src-tauri/Cargo.toml.
+exclude = ["netscan-gui"]
 resolver = "3"
 
 [workspace.package]
@@ -11,6 +13,8 @@ rust-version = "1.89"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 libc = "0.2"
+socket2 = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_SystemInformation"] }
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 serde = { version = "1", features = ["derive"] }

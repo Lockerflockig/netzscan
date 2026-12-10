@@ -1,8 +1,11 @@
 # netscan
 
 Zeigt alle Geräte im gerade verbundenen Netz: IPv4, IPv6, MAC, Hersteller, Name, Antwortzeit. Merkt sich
-Geräte pro Netz, markiert neue, blendet bekannte auf Wunsch aus, sucht gezielt nach Geräten und hebt die
-letzten 3 Scans auf.
+Geräte pro Netz, markiert neue, blendet bekannte auf Wunsch aus, sucht gezielt nach Geräten, prüft offene
+Ports und hebt die letzten 10 Scans auf. Hilft beim Abnehmen neuer Server mit fester IP
+([Erwarten](#neue-geräte-abnehmen-erwarten)), meldet IP-Konflikte und zeigt freie Adressen. Wahlweise im
+Terminal oder in einer eigenen Desktop-App ([netscan-gui](#desktop-app-optional)); läuft unter Linux und
+Windows ([Kurzanleitung Windows](docs/windows.md)).
 
 Rust-Neufassung der Python-Version. Planung und Entscheidungen: [KONZEPT.md](KONZEPT.md).
 
@@ -14,11 +17,15 @@ Rust-Neufassung der Python-Version. Planung und Entscheidungen: [KONZEPT.md](KON
 | 2 | `netscan-probe`: ARP-Scan IPv4 | ✅ |
 | 3 | Tabelle, Speicherung pro Netz, „NEW“, Ignore-Liste | ✅ |
 | 4 | Namen (DNS, mDNS, NetBIOS) | ✅ |
-| 5 | Verlauf (3 Scans), `history compare` | ✅ |
+| 5 | Verlauf (10 Scans, einstellbar), `history compare` | ✅ |
 | 6 | IPv6 (Echo an alle Knoten, MAC aus der Antwort) | ✅ – nur mit Unit-Tests geprüft, **bitte auf Void testen** |
 | 7 | TUI (feste Kopfzeile, Scrollen, Sortieren, Filter, Details) | ✅ |
 | 8 | `find`, `watch`, Filter, gespeicherte Filter | ✅ |
 | 9 | Alias, Wake-on-LAN, `--json/--format/--stats`, Migration der Python-Daten | ✅ |
+| 10 | Port-Check (`netscan ports`, Kategorien), Teil-Scans (`--range`, `--only-new`) | ✅ |
+| 11 | Desktop-App (Tauri + Vue): Geräte, Netze, Verlauf, Vergleich, Einstellungen | ✅ – Oberfläche im Demomodus geprüft, **bitte auf echtem Rechner testen** |
+| 12 | Abnahme: `expect`, IP-Konflikte, `free`, `test`, `export`/`import`, Adress-Raster, automatischer Scan | ✅ – Unit-Tests + Demomodus, **bitte im Firmennetz testen** |
+| 13 | Windows: Scan per `SendARP`, Setup (pro Benutzer), portable ZIP, CI für Linux und Windows | ✅ – gebaut und per CI geprüft, **bitte auf Windows-Rechner testen** |
 
 ## Übungsaufgaben
 
@@ -28,6 +35,12 @@ Gedacht zum Üben, inzwischen gelöst – der Code bleibt mit Erklärungen und T
 |---|---|---|
 | [`netscan/src/vendor.rs`](netscan/src/vendor.rs) | Herstellerliste (nmap- und IEEE-Format) einlesen, MAC nachschlagen, Zufalls-MAC erkennen | `cargo test -p netscan vendor` |
 | [`netscan/src/history.rs`](netscan/src/history.rs) | `compare`: neu / weg / neue IP | `cargo test -p netscan history` |
+
+## Installation (Windows)
+
+Setup oder portable ZIP aus den [GitHub Actions](https://github.com/Lockerflockig/netzscan/actions)
+(Artefakt `netscan-windows` am letzten grünen Lauf) bzw. aus einem Release – Schritt für Schritt in
+[docs/windows.md](docs/windows.md). Keine Administratorrechte, kein Npcap nötig.
 
 ## Installation (Linux)
 
@@ -47,6 +60,18 @@ Befehl mit root-Rechten vorher an und richtet ein:
   Besitzer `root:netscan`, Rechte `0750`, Capability `cap_net_raw` – **kein sudo zur Laufzeit**
 - Gruppe `netscan` mit dir als Mitglied (danach einmal ab- und wieder anmelden)
 - Startmenü-Eintrag und Vervollständigung für bash, fish und zsh (fish/zsh nur, wenn installiert)
+
+**Desktop-App (optional):** zusätzlich `npm` (Node.js 20+) und die WebKitGTK-4.1-Entwicklerdateien
+(`webkit2gtk-devel` auf Void, `webkit2gtk-4.1` auf Arch, `libwebkit2gtk-4.1-dev` auf Debian/Ubuntu,
+`webkit2gtk4.1-devel` auf Fedora). Dann:
+
+```bash
+cargo xtask install --gui
+```
+
+Das baut die Oberfläche, bettet sie ins Programm ein und installiert `netscan-gui` neben `netscan`, mit
+eigenem Startmenü-Eintrag „netscan GUI“. Ein späteres `cargo xtask install` aktualisiert die App mit (nach
+Rückfrage). Ohne `--gui` braucht netscan weder Node noch WebKitGTK.
 
 ```bash
 cargo xtask check                 # alles richtig eingerichtet?
@@ -91,6 +116,109 @@ netscan scan --csv out.csv    # zusätzlich als CSV speichern
 netscan scan --json           # JSON statt Tabelle
 ```
 
+### Desktop-App (optional)
+
+`netscan-gui` nutzt dieselben Daten wie `netscan` (Geräte, Aliase, Ignore-Liste, Verlauf, Filter) –
+beides lässt sich gemischt verwenden.
+
+- **Seitenleiste** klappt von selbst zu und öffnet sich, wenn die Maus an den linken Rand kommt
+  (in den Einstellungen abschaltbar; die Nadel oben hält sie offen). Darin auch der Netzwechsel.
+- **Geräte**: Tabelle, Kacheln oder nach Hersteller gruppiert; Filterfeld mit derselben Syntax wie
+  `find` (inkl. `@gespeichert`); **Ausblenden**-Menü für offline, ignoriert, neu, Zufalls-MAC,
+  ohne Namen und einzelne Hersteller. Detailspalte mit eigenem Namen, Adressen und offenen Ports.
+- **Rechtsklick** (oder Kontextmenü-Taste / Shift+F10) auf ein Gerät: Details, Umbenennen, Kopieren,
+  **Ports scannen** (alle, nach Kategorie oder eigene Ports), Wake-on-LAN, Hersteller ausblenden,
+  Ignorieren.
+- **Scan** (F5): der Pfeil daneben öffnet die Optionen – ganzes Netz oder nur ein Bereich, nur neue
+  Geräte suchen, Ignorierte einbeziehen, Namen suchen, im Verlauf speichern.
+- **Netze**: alle bekannten Netze, umbenennen, Ignorierte gar nicht scannen.
+- **Verlauf** pro Netz: Geräte je Scan als Balken, Klick zeigt Änderungen und den damaligen Stand.
+- **Vergleich**: zwei beliebige Scans eines Netzes (oder ein frischer Scan gegen einen gespeicherten),
+  als eine Liste oder nebeneinander; + neu, − weg, ↔ neue IP.
+- **Einstellungen**: Transparenz *aus* / *nur Hintergrund* (Panels bleiben deckend) / *Glas-Panels*
+  (durchscheinend, Hintergrund darunter weichgezeichnet), mit Reglern; eigene Port-Kategorien.
+
+Transparenz braucht einen Compositor (KWin, Mutter, Hyprland, Sway, picom …). Das Weichzeichnen
+*hinter* dem Fenster übernimmt der Compositor (z. B. KWin-Blur, Hyprland `blur`, picom `--blur`);
+unter GNOME nur mit Erweiterung. Ohne Compositor bleibt das Fenster einfach deckend.
+
+Neu in der App: Ansicht **Erwarten** (siehe unten), **Adress-Raster** unter *Netze* (belegt, offline,
+frei, Konflikt; Klick kopiert die Adresse), **Test** im Rechtsklick-Menü und in den Details,
+**automatischer Scan** alle 1–15 Minuten mit Systembenachrichtigung, **Export/Import** in den
+Einstellungen. Unter Windows zeichnet Windows selbst den Hintergrund weich (Acrylic ab Windows 11,
+sonst ein einfacher Weichzeichner).
+
+### Neue Geräte abnehmen (Erwarten)
+
+Für Server mit fester IP, deren Adresse vorher (oft auf einem Zettel) festgelegt wurde: eintragen, was
+gelten soll, dann scannen – netscan sagt, ob es stimmt.
+
+```bash
+netscan expect add "HV-Server 3" 192.168.1.47 --note "Rack 2"   # Name + erwartete IP
+netscan expect add "HV-Server 4" 192.168.1.48 --mac 3c:ec:ef:48:00:04   # mit MAC vom Typenschild
+netscan expect list                    # Stand aller Einträge, ohne zu scannen
+netscan expect check                   # scannen und vergleichen (Exit-Code 0 = alles wie erwartet)
+netscan expect check --wait --timeout 10m   # alle 10 s scannen, bis nichts mehr fehlt
+netscan expect rm "HV-Server 3"
+netscan expect clear
+```
+
+| Ergebnis | Bedeutung |
+|---|---|
+| ✓ as expected | ein neues Gerät (frühestens 24 h vor dem Eintrag zum ersten Mal gesehen) bzw. das mit der MAC antwortet auf der erwarteten IP; beim ersten Mal bekommt es den Namen als eigenen Namen |
+| ↔ found at another IP | das Gerät mit der MAC – ohne MAC: das einzige neue Gerät im Netz – steht auf einer anderen IP: Zettel prüfen (Zahlendreher?) |
+| ✗ IP already used | auf der IP antwortet ein Gerät, das schon länger bekannt ist (oder ein anderes als das mit der MAC, der Router, dieser Rechner) |
+| ! IP conflict | mehrere Geräte antworten auf der IP |
+| – not found yet | noch nichts gefunden |
+
+Dazu passend:
+
+```bash
+netscan free                 # freie Adressen (nie gesehen), zusammengefasst: .2-.9, .12, …
+netscan free --all           # auch Adressen von Geräten, die gerade offline sind
+netscan test 192.168.1.47    # antwortet es, wie schnell, welche Ports sind offen
+```
+
+**IP-Konflikte**: Antworten zwei Geräte auf dieselbe IP – oder wechselt eine IP zwischen zwei MACs –,
+warnt jeder Scan (`warning: IP is used by 2 devices: …`), die Tabelle zeigt `IP CONFLICT`, und der Filter
+`is:conflict` findet sie.
+
+### Export und Import
+
+Für die Arbeit an mehreren Rechnern (auch Linux ↔ Windows):
+
+```bash
+netscan export                       # netscan-export-<datum>.json im aktuellen Ordner
+netscan export -o daten.json --history --network Firma
+netscan import daten.json --dry-run  # nur zeigen, was sich ändern würde
+netscan import daten.json
+```
+
+Exportiert werden Geräte, eigene Namen, Ignore-Liste, erwartete Geräte, gespeicherte Filter und eigene
+Port-Kategorien, mit `--history` auch der Verlauf. Import führt zusammen und überschreibt nichts: bei
+abweichenden eigenen Namen bleibt der lokale, die Abweichung wird angezeigt.
+
+### Ports und Teil-Scans
+
+```bash
+netscan ports nas                          # alle Kategorien (TCP-Verbindungsaufbau, nur im eigenen Netz)
+netscan ports 192.168.1.20 -c web,remote   # nur diese Kategorien
+netscan ports drucker -p 80,443,9100-9102  # gezielt einzelne Ports
+netscan ports --list                       # Kategorien anzeigen
+netscan scan --range 192.168.1.100-150     # nur ein Bereich
+netscan scan --only-new                    # bekannte Geräte überspringen, nur neue suchen
+```
+
+Ein Teil-Scan (`--range`, `--only-new`) fügt nur hinzu: er markiert nichts als offline und landet nicht
+im Verlauf. Offene Ports werden beim Gerät gespeichert. Eigene Kategorien (auch in der Desktop-App
+bearbeitbar) stehen in `~/.config/netscan/ports.toml`; eine mit dem Namen einer eingebauten ersetzt sie:
+
+```toml
+[categories]
+kameras = "554, 8000, 8554"
+web = "80, 443, 8080"
+```
+
 ### Suchen und beobachten
 
 ```bash
@@ -116,7 +244,7 @@ Skripten: `netscan find drucker --first && echo da`.
 | `name:` `vendor:` `alias:` | `name:drucker`, `vendor:*phone*` |
 | `ip:` | `ip:192.168.1.50`, `ip:192.168.1.50-99`, `ip:192.168.1.0/28` |
 | `mac:` | `mac:b8:27:eb` (Anfang der MAC) |
-| `is:` | `new`, `random-mac`, `ipv6`, `ipv6-only`, `offline`, `ignored`, `own`, `gateway`, `named` |
+| `is:` | `new`, `random-mac`, `ipv6`, `ipv6-only`, `offline`, `ignored`, `own`, `gateway`, `named`, `conflict` |
 
 Häufige Filter speicherst du in `~/.config/netscan/config.toml` und rufst sie mit `@name` auf
 (`netscan find @pis`, in der TUI genauso):
@@ -146,23 +274,31 @@ netscan ignore clear
 netscan net list                   # bekannte Netze
 netscan net rename Zuhause         # dem aktuellen Netz einen Namen geben
 
-netscan history                    # gespeicherte Scans
+netscan history                    # gespeicherte Scans (die letzten 10)
 netscan history show 2             # vorletzten Scan anzeigen
 netscan history compare            # Unterschiede zwischen den letzten beiden
 
 netscan migrate                    # Daten der Python-Version anzeigen / übernehmen
 ```
 
-Daten liegen in `~/.local/state/netscan/` (pro Netz eine Datei, erkannt an der MAC des Routers).
+Daten liegen in `~/.local/state/netscan/` (Windows: `%LOCALAPPDATA%\netscan\state\`; pro Netz eine Datei,
+erkannt an der MAC des Routers), Einstellungen in `~/.config/netscan/` (Windows: `%APPDATA%\netscan\`).
+Wie viele Scans pro Netz aufgehoben werden, stellst du in `config.toml` ein (1–200, Standard 10):
+
+```toml
+[history]
+keep = 30
+```
 
 **Alte Daten der Python-Version** (`known-….json`, `ignored-….json` im selben Ordner) werden beim ersten
 Scan eines Netzes automatisch übernommen, wenn genau eine alte Datei zum Subnetz passt; danach heißen
 sie `….migrated`. Passt keine oder mehrere, zeigt `netscan migrate` die Kandidaten und
 `netscan migrate NAME` übernimmt eine davon ins aktuelle Netz. Der alte Verlauf wird nicht übernommen.
 
-## Testen unter Windows (Docker Desktop)
+## Linux-Version unter Windows testen (Docker Desktop)
 
-Das Programm ist reines Linux. Unter Windows baust und testest du es in einem Container – der Ordner
+netscan läuft auch direkt unter Windows ([docs/windows.md](docs/windows.md)). Die **Linux**-Version
+(mit `netscan-probe` und Installer) baust und testest du unter Windows in einem Container – der Ordner
 [`docker/`](docker/) bringt alles mit: Rust, einen normalen Benutzer `tester` und ein kleines Testnetz mit
 drei Geräten (`drucker`, `nas`, `tv`).
 
@@ -183,8 +319,8 @@ drei Geräten (`drucker`, `nas`, `tv`).
 
 Dein Quellcode ist in den Container eingebunden: Du bearbeitest die Dateien in Windows (z. B. VS Code),
 und in der Container-Shell siehst du die Änderung sofort – z. B. mit `cargo test -p netscan vendor`.
-`cargo build` direkt unter Windows funktioniert nicht (Linux-Systemaufrufe); rust-analyzer zeigt dort
-deshalb Fehler in den Linux-Teilen.
+`cargo build -p netscan` direkt unter Windows baut die Windows-Version; `netscan-probe` und `xtask` sind
+dort nur Platzhalter.
 
 Wichtig: Unter Docker Desktop sieht netscan nur das Testnetz der Container, **nicht dein echtes LAN**.
 Für echte Scans brauchst du einen Linux-Rechner.
@@ -192,11 +328,15 @@ Für echte Scans brauchst du einen Linux-Rechner.
 ## Aufbau
 
 ```
-common/          gemeinsame Typen: Probe-Protokoll, Netz-Typ, Netzinfos aus /proc und /sys
-netscan-probe/   ARP- und IPv6-Scan mit cap_net_raw (klein, keine Argumente, gibt Rechte sofort wieder ab)
-netscan/         alles andere, ohne Sonderrechte (Namen, Speicher, Filter, TUI in src/tui/)
+common/          gemeinsame Typen: Probe-Protokoll, Netz-Typ, Netzinfos (netinfo/linux.rs: /proc, /sys;
+                 netinfo/windows.rs: IP-Hilfs-API)
+netscan-probe/   Linux: ARP- und IPv6-Scan mit cap_net_raw (klein, keine Argumente, gibt Rechte sofort wieder ab)
+netscan/         alles andere, ohne Sonderrechte (Namen, Speicher, Filter, TUI in src/tui/;
+                 Windows-Scan per SendARP in src/probe/sendarp.rs)
+netscan-gui/     optionale Desktop-App: Vue-Oberfläche (src/), Tauri-Programm (src-tauri/, eigener Workspace)
 xtask/           Installer (cargo xtask install | uninstall | check)
 docker/          Testumgebung für Docker Desktop
+.github/         CI (Linux, Windows, Oberfläche) und Windows-Setup/Release
 ```
 
 ## Entwicklung
@@ -207,5 +347,23 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
+Desktop-App (eigener Cargo-Workspace, damit CLI und Docker kein WebKitGTK brauchen):
+
+```bash
+cd netscan-gui
+npm install
+npm run dev          # nur die Oberfläche im Browser, mit Demodaten (http://localhost:5173)
+npm test             # Vitest
+npm run build        # Typprüfung + dist/
+cd src-tauri && cargo run   # echtes Fenster; nutzt den Dev-Server (vorher npm run dev)
+cargo test && cargo clippy --all-targets
+```
+
 In Debug-Builds (`cargo run`) kann der Probe-Pfad mit `NETSCAN_PROBE=/pfad/zu/netscan-probe` überschrieben
 werden. Der Probe braucht dafür selbst die Capability: `sudo setcap cap_net_raw=ep target/debug/netscan-probe`.
+
+Windows-Version von Linux aus prüfen: `rustup target add x86_64-pc-windows-gnu`, dann
+`cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu`. Das Setup baut die CI
+(`.github/workflows/windows-build.yml`); lokal unter Windows: `netscan.exe` nach
+`netscan-gui/src-tauri/binaries/netscan-x86_64-pc-windows-msvc.exe` und eine Herstellerliste nach
+`netscan-gui/src-tauri/resources/oui.txt` legen, dann in `netscan-gui` `npx tauri build`.

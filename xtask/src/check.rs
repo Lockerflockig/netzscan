@@ -109,6 +109,20 @@ pub fn check(ctx: &Ctx, prefix: Option<PathBuf>) -> Result<bool> {
         }
     }
 
+    if let Some(gui) = m.as_ref().and_then(|m| m.gui_bin.as_ref()) {
+        println!("netscan-gui");
+        match fs::metadata(gui) {
+            Ok(md) if md.mode() & 0o111 != 0 => r.ok(gui.display().to_string()),
+            Ok(_) => r.fail(format!("{} is not executable", gui.display())),
+            Err(_) => r.fail(format!("{} is missing – run: cargo xtask install --gui", gui.display())),
+        }
+        match m.as_ref().and_then(|m| m.gui_desktop.as_ref()) {
+            Some(d) if d.exists() => r.ok(format!("menu entry {}", d.display())),
+            Some(d) => r.warn(format!("menu entry {} is missing", d.display())),
+            None => {}
+        }
+    }
+
     println!("other");
     match &desktop {
         Some(d) if d.exists() => r.ok(format!("menu entry {}", d.display())),

@@ -16,13 +16,23 @@ use common::Net4;
 use common::netinfo::{self, Current};
 use serde::{Deserialize, Serialize};
 
-/// `$XDG_STATE_HOME/netscan` bzw. `~/.local/state/netscan`.
+/// `$XDG_STATE_HOME/netscan`, sonst `~/.local/state/netscan` (Linux) bzw.
+/// `%LOCALAPPDATA%\netscan\state` (Windows).
 pub fn state_dir() -> Result<PathBuf> {
     if let Some(x) = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
         return Ok(x.join("netscan"));
     }
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).ok_or_else(|| anyhow!("HOME is not set"))?;
-    Ok(PathBuf::from(home).join(".local/state/netscan"))
+    if cfg!(windows) {
+        let local = env_dir("LOCALAPPDATA").ok_or_else(|| anyhow!("LOCALAPPDATA is not set"))?;
+        return Ok(local.join("netscan").join("state"));
+    }
+    let home = env_dir("HOME").ok_or_else(|| anyhow!("HOME is not set"))?;
+    Ok(home.join(".local/state/netscan"))
+}
+
+/// Ein Verzeichnis aus einer Umgebungsvariablen, nur wenn sie gesetzt und absolut ist.
+pub(crate) fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 fn networks_dir() -> Result<PathBuf> {
@@ -63,6 +73,15 @@ pub struct Record {
     pub alias: Option<String>,
     #[serde(default)]
     pub ignored: bool,
+    /// Offene TCP-Ports aus `netscan ports` bzw. der GUI (nur die zuletzt geprüften).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_ports: Vec<u16>,
+    /// Wann zuletzt Ports geprüft wurden (`2026-12-08 14:03`), sonst leer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ports_checked: String,
+    /// Beim letzten Scan hatte ein anderes Gerät dieselbe IP.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflict: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -84,6 +103,9 @@ pub struct NetworkStore {
     pub last_scan: String,
     #[serde(default)]
     pub devices: BTreeMap<String, Record>,
+    /// Erwartete Geräte (`netscan expect`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<crate::expect::Expected>,
 }
 
 impl NetworkStore {
@@ -120,7 +142,8 @@ impl Locked {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+/// Netz-IDs werden zu Datei- und Ordnernamen: nur Buchstaben, Ziffern, `-` `.` `_`, kein `.` vorn.
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
         && !id.starts_with('.')

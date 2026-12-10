@@ -8,8 +8,9 @@ use anyhow::{Result, bail};
 use common::netinfo::normalize_mac;
 use common::protocol::ProbeEvent;
 
-use crate::cli::{AliasCmd, HistoryCmd, IgnoreCmd, NetCmd, ScanArgs};
+use crate::cli::{AliasCmd, ExpectCmd, HistoryCmd, IgnoreCmd, NetCmd, ScanArgs};
 use crate::device::{Device, sort_devices};
+use crate::expect;
 use crate::find;
 use crate::history;
 use crate::sanitize::clean;
@@ -40,16 +41,25 @@ pub fn run_scan_with(
     });
     ui::status("");
     let out = res?;
+    let s = style();
     if let Some(msg) = &out.migrated {
-        let s = style();
         eprintln!("{}{msg}{}", s.yellow, s.reset);
+    }
+    for c in &out.conflicts {
+        eprintln!("{}warning: {} is used by {} devices: {}{}", s.red, c.ip, c.macs.len(), c.macs.join(", "), s.reset);
     }
     Ok(out)
 }
 
 pub fn scan(args: &ScanArgs) -> Result<()> {
     let f = find::load_filter(&args.filter)?;
-    let opts = scan::Options { all: args.all, names: !args.no_names, ..Default::default() };
+    let opts = scan::Options {
+        all: args.all,
+        names: !args.no_names,
+        range: args.range,
+        skip_known: args.only_new,
+        ..Default::default()
+    };
     let out = run_scan_with(&opts, |_| ControlFlow::Continue(()))?;
     let mode = if args.all || f.wants_ignored() { Ignored::Mark } else { Ignored::Hide };
     let mut snap = out.snapshot.clone();
@@ -151,7 +161,8 @@ fn current_store() -> Result<store::Locked> {
 }
 
 /// Sucht einen Eintrag per MAC, IP oder Alias und gibt seinen Schlüssel zurück.
-fn find_key(st: &store::NetworkStore, target: &str) -> Option<String> {
+/// Schlüssel eines bekannten Geräts aus MAC, IP oder eigenem Namen (Alias).
+pub fn find_key(st: &store::NetworkStore, target: &str) -> Option<String> {
     if let Some(mac) = normalize_mac(target) {
         return Some(mac);
     }
@@ -176,11 +187,12 @@ pub fn alias(cmd: &AliasCmd) -> Result<()> {
             if name.is_empty() {
                 bail!("the name must not be empty (remove a name with: netscan alias rm {target})");
             }
-            if target.parse::<Ipv4Addr>().is_err() && normalize_mac(target).is_none() {
-                bail!("{target} is neither an IP nor a MAC address");
-            }
+            // Ziel: MAC, IP oder bisheriger Alias (find_key kennt alle drei).
             let Some(key) = find_key(&st.data, target) else {
-                bail!("{target} is unknown on this network – run 'netscan scan' first or use the MAC address");
+                bail!(
+                    "{target} is unknown on this network (no MAC, no scanned IP, no own name) – run 'netscan scan' \
+                     first or use the MAC address"
+                );
             };
             let rec = st.data.devices.entry(key.clone()).or_insert_with(|| store::Record {
                 first_seen: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
@@ -442,6 +454,312 @@ pub fn history(cmd: Option<&HistoryCmd>) -> Result<()> {
                 println!("No differences.");
             }
         }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_key_accepts_mac_ip_and_alias() {
+        let mut st = store::NetworkStore::default();
+        st.devices.insert(
+            "b8:27:eb:00:00:20".into(),
+            store::Record {
+                ip: Some(Ipv4Addr::new(192, 168, 1, 20)),
+                alias: Some("Drucker Flur".into()),
+                ..Default::default()
+            },
+        );
+        let key = Some("b8:27:eb:00:00:20".to_string());
+        assert_eq!(find_key(&st, "B8-27-EB-00-00-20"), key);
+        assert_eq!(find_key(&st, "192.168.1.20"), key);
+        assert_eq!(find_key(&st, "drucker flur"), key, "Alias, Groß-/Kleinschreibung egal");
+        assert_eq!(find_key(&st, "Keller"), None);
+    }
+}
+
+/// Eine Zeile der Ausgabe von `expect check`/`list`.
+fn expect_line(e: &expect::Expected, status: &expect::Status, st: &store::NetworkStore) -> String {
+    let s = style();
+    let who = |key: &str| {
+        let r = st.devices.get(key);
+        let label = r
+            .and_then(|r| r.alias.clone().filter(|a| !a.eq_ignore_ascii_case(&e.name)))
+            .or_else(|| r.map(|r| r.name.clone()).filter(|n| !n.is_empty()))
+            .unwrap_or_else(|| key.to_string());
+        let vendor = r.map(|r| table::short_vendor(&r.vendor)).filter(|v| !v.is_empty());
+        match vendor {
+            Some(v) => format!("{label} ({key}, {v})"),
+            None => format!("{label} ({key})"),
+        }
+    };
+    let head = format!("{}  {}", e.name, e.ip);
+    match status {
+        expect::Status::Ok { key } => format!("{}✓ {head}{}  ok – {}", s.green, s.reset, who(key)),
+        expect::Status::Elsewhere { key, ip } => format!(
+            "{}↔ {head}{}  not there, but a new device is at {ip} – check the note? {}",
+            s.yellow,
+            s.reset,
+            who(key)
+        ),
+        expect::Status::Taken { key } => {
+            format!("{}✗ {head}{}  the address is already used by {}", s.red, s.reset, who(key))
+        }
+        expect::Status::Conflict => {
+            format!("{}! {head}{}  IP conflict: several devices answer on this address", s.red, s.reset)
+        }
+        expect::Status::Missing => format!("{}– {head}{}  nothing found yet", s.dim, s.reset),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ExpectReport<'a> {
+    #[serde(flatten)]
+    entry: &'a expect::Expected,
+    #[serde(flatten)]
+    status: &'a expect::Status,
+}
+
+fn print_expected(rows: &[(expect::Expected, expect::Status)], st: &store::NetworkStore, json: bool) -> Result<()> {
+    if json {
+        let list: Vec<ExpectReport> = rows.iter().map(|(entry, status)| ExpectReport { entry, status }).collect();
+        println!("{}", serde_json::to_string_pretty(&list)?);
+    } else if rows.is_empty() {
+        println!("Nothing expected. Add an entry with: netscan expect add NAME IP");
+    } else {
+        for (e, status) in rows {
+            println!("{}", expect_line(e, status, st));
+        }
+    }
+    Ok(())
+}
+
+pub fn expect(cmd: &ExpectCmd) -> Result<bool> {
+    let now = || chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    match cmd {
+        ExpectCmd::Add { name, ip, mac, note } => {
+            let (id, cur) = store::current_id()?;
+            let mut st = store::open(&id)?;
+            if st.data.net.is_empty() {
+                st.data.net = cur.net.to_string();
+            }
+            expect::add(&mut st.data, name, *ip, mac.as_deref(), note, &now())?;
+            st.save()?;
+            println!("Expecting {} at {ip}. Check with: netscan expect check (--wait to keep scanning)", name.trim());
+            Ok(true)
+        }
+        ExpectCmd::List { json } => {
+            let st = current_store()?;
+            let own = own_key();
+            let mut data = st.data.clone();
+            let rows = expect::check_all(&mut data, &[], &expect::stored_conflicts(&st.data), own.as_deref(), &now());
+            print_expected(&rows, &data, *json)?;
+            Ok(true)
+        }
+        ExpectCmd::Rm { name } => {
+            let mut st = current_store()?;
+            if !expect::remove(&mut st.data, name) {
+                bail!("'{name}' is not expected (see: netscan expect list)");
+            }
+            st.save()?;
+            println!("Removed {name}.");
+            Ok(true)
+        }
+        ExpectCmd::Clear => {
+            let mut st = current_store()?;
+            let n = st.data.expected.len();
+            st.data.expected.clear();
+            st.save()?;
+            println!("Removed {n} entries.");
+            Ok(true)
+        }
+        ExpectCmd::Check { names, wait, timeout, interval, json } => {
+            {
+                let st = current_store_or_empty()?;
+                for n in names {
+                    if !st.data.expected.iter().any(|e| e.name.eq_ignore_ascii_case(n)) {
+                        bail!("'{n}' is not expected (see: netscan expect list)");
+                    }
+                }
+                if st.data.expected.is_empty() {
+                    bail!("nothing is expected yet – add an entry with: netscan expect add NAME IP");
+                }
+            }
+            let deadline = timeout.map(|t| std::time::Instant::now() + t);
+            loop {
+                let out = run_scan_with(&scan::Options::default(), |_| ControlFlow::Continue(()))?;
+                let own = out.snapshot.devices.iter().find(|d| d.own).map(Device::ident);
+                let mut st = current_store()?;
+                let rows = expect::check_all(&mut st.data, names, &out.conflicts, own.as_deref(), &now());
+                st.save()?;
+                let missing = rows.iter().any(|(_, s)| *s == expect::Status::Missing);
+                let timed_out = deadline.is_some_and(|d| std::time::Instant::now() >= d);
+                if !*wait || !missing || timed_out {
+                    print_expected(&rows, &st.data, *json)?;
+                    return Ok(rows.iter().all(|(_, s)| s.is_ok()));
+                }
+                let found = rows.len() - rows.iter().filter(|(_, s)| *s == expect::Status::Missing).count();
+                drop(st);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(*interval);
+                while std::time::Instant::now() < until {
+                    let left = until.saturating_duration_since(std::time::Instant::now()).as_secs() + 1;
+                    ui::status(&format!("{found}/{} found – scanning again in {left} s (Ctrl+C to stop)", rows.len()));
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                ui::status("");
+            }
+        }
+    }
+}
+
+/// Speicher des aktuellen Netzes; gibt es ihn noch nicht, ein leerer (nicht gespeicherter).
+fn current_store_or_empty() -> Result<store::Locked> {
+    let (id, _) = store::current_id()?;
+    store::open(&id)
+}
+
+/// Schlüssel des eigenen Rechners (seine MAC), soweit ermittelbar.
+fn own_key() -> Option<String> {
+    let cur = common::netinfo::detect().ok()?;
+    common::netinfo::mac_of(&cur.dev).and_then(|m| normalize_mac(&m))
+}
+
+/// `netscan free`.
+pub fn free(all: bool, json: bool) -> Result<()> {
+    let st = current_store()?;
+    let net: common::Net4 = st.data.net.parse().map_err(|e| anyhow::anyhow!("network {}: {e}", st.data.net))?;
+    let own = common::netinfo::detect().map(|c| c.ip).map_err(anyhow::Error::msg)?;
+    if st.data.last_scan.is_empty() {
+        bail!("no complete scan of this network yet – run 'netscan scan' first");
+    }
+    let list = crate::free::free(&net, &st.data.devices, &st.data.last_scan, own, st.data.gateway, all);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(());
+    }
+    let s = style();
+    let never: Vec<String> = list.iter().filter(|f| f.last_seen.is_none()).map(|f| f.ip.to_string()).collect();
+    println!("{}Free in {net}{} (last scan {}): {} never used", s.bold, s.reset, st.data.last_scan, never.len());
+    println!("{}", compress_ips(&list.iter().filter(|f| f.last_seen.is_none()).map(|f| f.ip).collect::<Vec<_>>()));
+    if all {
+        let offline: Vec<_> = list.iter().filter(|f| f.last_seen.is_some()).collect();
+        if !offline.is_empty() {
+            println!("{}Used before, offline now{}", s.bold, s.reset);
+            for f in offline {
+                println!("  {:<15}  last seen {}", f.ip, f.last_seen.as_deref().unwrap_or_default());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `[.5, .6, .7, .9]` → `192.168.1.5-7, 192.168.1.9` (zusammenhängende Bereiche).
+pub fn compress_ips(ips: &[Ipv4Addr]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < ips.len() {
+        let start = ips[i];
+        let mut end = start;
+        while i + 1 < ips.len() && u32::from(ips[i + 1]) == u32::from(end) + 1 {
+            i += 1;
+            end = ips[i];
+        }
+        parts.push(if start == end { start.to_string() } else { format!("{start}-{}", end.octets()[3]) });
+        i += 1;
+    }
+    if parts.is_empty() { "  (none)".into() } else { format!("  {}", parts.join(", ")) }
+}
+
+/// `netscan test`: erreichbar? Antwortzeit, MAC/Hersteller, offene Ports aller Kategorien.
+pub fn test(target: &str) -> Result<bool> {
+    let (id, key, ip) = crate::ports::resolve(target)?;
+    let opts = scan::Options { range: Some((ip, ip)), names: true, history: false, ..Default::default() };
+    let out = run_scan_with(&opts, |_| ControlFlow::Continue(()))?;
+    let s = style();
+    let dev = out.snapshot.devices.iter().find(|d| d.ip == Some(ip) && !d.own);
+    let key = key.or_else(|| dev.map(Device::ident));
+    match dev {
+        Some(d) => {
+            let rtt = d.rtt_ms.map(|r| format!("{r:.1} ms")).unwrap_or_else(|| "?".into());
+            println!("{}✓ {ip} answers{} ({rtt})", s.green, s.reset);
+            println!("  MAC     {}  {}", d.mac.as_deref().unwrap_or("-"), table::short_vendor(&d.vendor));
+            if !d.label().is_empty() {
+                println!("  name    {}", d.label());
+            }
+            if d.conflict {
+                println!("{}  ! IP conflict: another device answers on {ip} too{}", s.red, s.reset);
+            }
+        }
+        None => println!("{}✗ {ip} does not answer{} (no ARP reply)", s.red, s.reset),
+    }
+    let cats = crate::ports::categories()?;
+    let ports = crate::ports::select(&cats, &[], None)?;
+    let open = crate::ports::check_and_remember(&id, key.as_deref(), ip, &ports)?;
+    if open.is_empty() {
+        println!("  ports   none of {} open", ports.len());
+    } else {
+        let list: Vec<String> = open.iter().map(|p| format!("{p} {}", crate::ports::service(*p))).collect();
+        println!("  ports   {}", list.join(", "));
+    }
+    Ok(dev.is_some())
+}
+
+#[cfg(test)]
+mod free_tests {
+    use super::*;
+
+    #[test]
+    fn ranges_are_compressed() {
+        let ip = |n| Ipv4Addr::new(192, 168, 1, n);
+        assert_eq!(compress_ips(&[ip(5), ip(6), ip(7), ip(9)]), "  192.168.1.5-7, 192.168.1.9");
+        assert_eq!(compress_ips(&[]), "  (none)");
+    }
+}
+
+/// `netscan export`.
+pub fn export(output: Option<&std::path::Path>, history: bool, network: Option<&str>) -> Result<()> {
+    let b = crate::export::build(history, network)?;
+    let default = format!("netscan-export-{}.json", chrono::Local::now().format("%Y-%m-%d"));
+    let path = output.map(std::path::Path::to_path_buf).unwrap_or_else(|| default.into());
+    std::fs::write(&path, serde_json::to_vec_pretty(&b)?)
+        .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))?;
+    let devices: usize = b.networks.iter().map(|n| n.devices.len()).sum();
+    let snaps: usize = b.history.values().map(Vec::len).sum();
+    println!(
+        "Saved {} networks, {devices} devices, {} filters, {} port categories{} to {}",
+        b.networks.len(),
+        b.filters.len(),
+        b.port_categories.len(),
+        if history { format!(", {snaps} saved scans") } else { String::new() },
+        path.display()
+    );
+    Ok(())
+}
+
+/// `netscan import`.
+pub fn import(file: &std::path::Path, dry_run: bool) -> Result<()> {
+    let bytes = std::fs::read(file).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", file.display()))?;
+    let b = crate::export::parse(&bytes)?;
+    let r = crate::export::import(&b, dry_run)?;
+    let s = style();
+    println!(
+        "{}{}{}{} networks new · devices {} new, {} merged · {} expected · {} filters · {} port categories · {} saved scans",
+        s.bold,
+        if dry_run { "Would import: " } else { "Imported: " },
+        s.reset,
+        r.networks_added,
+        r.devices_added,
+        r.devices_merged,
+        r.expected_added,
+        r.filters_added,
+        r.categories_added,
+        r.snapshots_added,
+    );
+    for line in &r.skipped {
+        println!("{}  kept local: {line}{}", s.yellow, s.reset);
     }
     Ok(())
 }

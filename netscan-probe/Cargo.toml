@@ -8,4 +8,6 @@ publish = false
 [dependencies]
 common.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true

@@ -1,33 +1,15 @@
 //! netscan – zeigt alle Geräte im gerade verbundenen Netz.
 //!
 //! Aufbau siehe KONZEPT.md. Kurz: dieser Teil läuft ohne Sonderrechte und startet für den
-//! eigentlichen Scan `netscan-probe`, das als einziges `cap_net_raw` hat.
-
-mod cli;
-mod commands;
-mod config;
-mod device;
-mod filter;
-mod find;
-mod history;
-mod migrate;
-mod names;
-mod probe;
-mod sanitize;
-mod scan;
-mod store;
-mod table;
-mod tui;
-mod ui;
-mod vendor;
-mod wol;
+//! eigentlichen Scan `netscan-probe`, das als einziges `cap_net_raw` hat. Die eigentliche Arbeit steckt
+//! in der Bibliothek (`lib.rs`), die auch die grafische Oberfläche `netscan-gui` benutzt.
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser};
-
-use cli::{Cli, Cmd, ScanArgs};
+use netscan::cli::{self, Cli, Cmd, ScanArgs};
+use netscan::{commands, filter, find, migrate, ports, tui, ui};
 
 fn main() -> ExitCode {
     let cli = Cli::parse_from(cli::protect_negations(std::env::args_os()));
@@ -44,6 +26,14 @@ fn main() -> ExitCode {
         Some(Cmd::Net { cmd }) => commands::net(cmd).map(|()| true),
         Some(Cmd::History { cmd }) => commands::history(cmd.as_ref()).map(|()| true),
         Some(Cmd::Wol { target }) => commands::wol(target).map(|()| true),
+        Some(Cmd::Ports(args)) => ports::command(args),
+        Some(Cmd::Expect { cmd }) => commands::expect(cmd),
+        Some(Cmd::Free { all, json }) => commands::free(*all, *json).map(|()| true),
+        Some(Cmd::Test { target }) => commands::test(target),
+        Some(Cmd::Export { output, history, network }) => {
+            commands::export(output.as_deref(), *history, network.as_deref()).map(|()| true)
+        }
+        Some(Cmd::Import { file, dry_run }) => commands::import(file, *dry_run).map(|()| true),
         Some(Cmd::Migrate { name }) => migrate::command(name.as_deref()).map(|()| true),
         Some(Cmd::Completions { shell }) => {
             // Erst in einen Puffer: so führt ein geschlossenes Rohr (`| head`) nicht zum Absturz.

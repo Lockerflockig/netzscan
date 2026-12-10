@@ -1,4 +1,4 @@
-//! Verlauf: die letzten 3 Scans pro Netz speichern, auflisten und vergleichen.
+//! Verlauf: die letzten Scans pro Netz (Standard 10) speichern, auflisten und vergleichen.
 //!
 
 use std::collections::HashMap;
@@ -12,8 +12,14 @@ use serde::{Deserialize, Serialize};
 use crate::device::Device;
 use crate::store;
 
-/// So viele Scans werden pro Netz aufgehoben.
-pub const KEEP: usize = 3;
+/// So viele Scans werden pro Netz aufgehoben, wenn `config.toml` nichts anderes sagt
+/// (`[history] keep = 20`).
+pub const KEEP: usize = 10;
+
+/// Wie viele Scans aufgehoben werden: aus der Konfiguration, sonst [`KEEP`].
+pub fn keep() -> usize {
+    crate::config::load().ok().and_then(|c| c.history.keep).unwrap_or(KEEP)
+}
 
 /// Ein gespeicherter Scan: Kopfdaten + alle Geräte (auch die auf der Ignore-Liste).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -36,20 +42,50 @@ pub struct Snapshot {
 }
 
 fn dir(network_id: &str) -> Result<PathBuf> {
+    // Die ID kann aus einer Exportdatei stammen – nie aus dem Datenordner hinaus.
+    if !store::valid_id(network_id) {
+        anyhow::bail!("invalid network id: {network_id}");
+    }
     Ok(store::state_dir()?.join("history").join(network_id))
 }
 
-/// Speichert einen Scan und löscht alles außer den letzten [`KEEP`].
+/// Speichert einen Scan und löscht alles außer den letzten [`keep()`].
 pub fn save(snap: &Snapshot) -> Result<PathBuf> {
     let dir = dir(&snap.network_id)?;
     fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
     let path = dir.join(format!("scan-{stamp}.json"));
     store::write_atomic(&path, &serde_json::to_vec_pretty(snap)?)?;
-    for (old, _) in list(&snap.network_id)?.into_iter().skip(KEEP) {
+    for (old, _) in list(&snap.network_id)?.into_iter().skip(keep()) {
         fs::remove_file(&old).ok();
     }
     Ok(path)
+}
+
+/// Dateiname eines gespeicherten Scans (`scan-….json`, ohne Pfadteile).
+pub(crate) fn valid_file_name(name: &str) -> bool {
+    name.starts_with("scan-")
+        && name.ends_with(".json")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+}
+
+/// Legt einen Scan aus einer Exportdatei unter seinem Namen ab, falls es ihn noch nicht gibt,
+/// und kürzt danach auf [`keep()`]. `true`, wenn er neu war (und nicht gleich wieder wegfiel).
+pub fn insert(network_id: &str, name: &str, snap: &Snapshot) -> Result<bool> {
+    if !valid_file_name(name) {
+        anyhow::bail!("invalid history file name in the export: {name}");
+    }
+    let dir = dir(network_id)?;
+    let path = dir.join(name);
+    if path.exists() {
+        return Ok(false);
+    }
+    fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    store::write_atomic(&path, &serde_json::to_vec_pretty(snap)?)?;
+    for (old, _) in list(network_id)?.into_iter().skip(keep()) {
+        fs::remove_file(&old).ok();
+    }
+    Ok(path.exists())
 }
 
 /// Alle gespeicherten Scans eines Netzes, neuester zuerst. Unlesbare Dateien werden übersprungen.
@@ -76,7 +112,7 @@ pub fn list(network_id: &str) -> Result<Vec<(PathBuf, Snapshot)>> {
 }
 
 /// Ergebnis eines Vergleichs zweier Scans.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Diff {
     /// Im neuen Scan, aber nicht im alten.
     pub added: Vec<Device>,
@@ -87,7 +123,7 @@ pub struct Diff {
 }
 
 /// Ein Gerät, das seine IP-Adresse gewechselt hat.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Moved {
     pub before: Device,
     pub after: Device,
@@ -132,6 +168,13 @@ pub fn compare(old: &[Device], new: &[Device]) -> Diff {
 // ─────────────────────────────────────────────────────────────────────────────
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn network_id_from_an_export_cannot_leave_the_data_folder() {
+        let err = insert("../../outside", "scan-20261210-101010-000.json", &Snapshot::default()).unwrap_err();
+        assert!(format!("{err:#}").contains("invalid network id"), "{err:#}");
+        assert!(list("../x").is_err());
+    }
     use super::*;
 
     /// Kleines Hilfsmittel für die Tests: `dev("10.0.0.5", "aa:…")`, `""` = kein Wert.

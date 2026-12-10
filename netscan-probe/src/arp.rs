@@ -137,25 +137,53 @@ pub fn parse_reply(p: &[u8], own_ip: Ipv4Addr) -> Option<(Ipv4Addr, [u8; 6])> {
     (target_ip == own_ip && sender_mac != [0; 6]).then_some((sender_ip, sender_mac))
 }
 
-/// Fragt alle `targets` ab und ruft `found` für jede erste Antwort sofort auf.
-pub fn scan(sock: &ArpSocket, targets: &[Ipv4Addr], mut found: impl FnMut(Ipv4Addr, [u8; 6], f32)) -> io::Result<()> {
-    let wanted: HashSet<Ipv4Addr> = targets.iter().copied().collect();
-    let mut sent_at: HashMap<Ipv4Addr, Instant> = HashMap::new();
-    let mut seen: HashSet<Ipv4Addr> = HashSet::new();
+/// Welche Antworten schon gemeldet wurden. Gemeldet wird jede **neue (IP, MAC)-Kombination**:
+/// antwortet eine zweite MAC auf dieselbe IP, ist das ein IP-Konflikt, den netscan anzeigt.
+pub struct Replies {
+    wanted: HashSet<Ipv4Addr>,
+    answered: HashSet<Ipv4Addr>,
+    pairs: HashSet<(Ipv4Addr, [u8; 6])>,
+}
 
-    let mut handle =
-        |reply: Option<(Ipv4Addr, [u8; 6])>, sent_at: &HashMap<Ipv4Addr, Instant>, seen: &mut HashSet<Ipv4Addr>| {
-            if let Some((ip, mac)) = reply
-                && wanted.contains(&ip)
-                && seen.insert(ip)
-            {
-                let rtt = sent_at.get(&ip).map(|t| t.elapsed().as_secs_f32() * 1000.0).unwrap_or(0.0);
-                found(ip, mac, rtt);
-            }
-        };
+impl Replies {
+    pub fn new(targets: &[Ipv4Addr]) -> Replies {
+        Replies { wanted: targets.iter().copied().collect(), answered: HashSet::new(), pairs: HashSet::new() }
+    }
+
+    /// `true`, wenn diese Antwort gemeldet werden soll.
+    pub fn accept(&mut self, ip: Ipv4Addr, mac: [u8; 6]) -> bool {
+        if !self.wanted.contains(&ip) || !self.pairs.insert((ip, mac)) {
+            return false;
+        }
+        self.answered.insert(ip);
+        true
+    }
+
+    pub fn answered(&self, ip: &Ipv4Addr) -> bool {
+        self.answered.contains(ip)
+    }
+
+    pub fn all_answered(&self) -> bool {
+        self.answered.len() == self.wanted.len()
+    }
+}
+
+/// Fragt alle `targets` ab und ruft `found` für jede neue (IP, MAC)-Antwort sofort auf.
+pub fn scan(sock: &ArpSocket, targets: &[Ipv4Addr], mut found: impl FnMut(Ipv4Addr, [u8; 6], f32)) -> io::Result<()> {
+    let mut sent_at: HashMap<Ipv4Addr, Instant> = HashMap::new();
+    let mut seen = Replies::new(targets);
+
+    let mut handle = |reply: Option<(Ipv4Addr, [u8; 6])>, sent_at: &HashMap<Ipv4Addr, Instant>, seen: &mut Replies| {
+        if let Some((ip, mac)) = reply
+            && seen.accept(ip, mac)
+        {
+            let rtt = sent_at.get(&ip).map(|t| t.elapsed().as_secs_f32() * 1000.0).unwrap_or(0.0);
+            found(ip, mac, rtt);
+        }
+    };
 
     for round in 0..ROUNDS {
-        let pending: Vec<Ipv4Addr> = targets.iter().copied().filter(|ip| !seen.contains(ip)).collect();
+        let pending: Vec<Ipv4Addr> = targets.iter().copied().filter(|ip| !seen.answered(ip)).collect();
         if pending.is_empty() {
             break;
         }
@@ -173,7 +201,7 @@ pub fn scan(sock: &ArpSocket, targets: &[Ipv4Addr], mut found: impl FnMut(Ipv4Ad
         }
         let deadline = Instant::now() + if round == 0 { WAIT_FIRST } else { WAIT_RETRY };
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            if seen.len() == wanted.len() {
+            if seen.all_answered() {
                 break;
             }
             let reply = sock.recv_reply(left)?;
@@ -204,6 +232,18 @@ mod tests {
         p.extend([1, 2, 3, 4, 5, 6]);
         p.extend(target_ip);
         p
+    }
+
+    #[test]
+    fn second_mac_for_same_ip_is_reported() {
+        let ip = Ipv4Addr::new(10, 0, 0, 9);
+        let (a, b) = ([1, 1, 1, 1, 1, 1], [2, 2, 2, 2, 2, 2]);
+        let mut r = Replies::new(&[ip]);
+        assert!(r.accept(ip, a), "erste Antwort");
+        assert!(!r.accept(ip, a), "Wiederholung derselben MAC");
+        assert!(r.accept(ip, b), "zweite MAC = Konflikt");
+        assert!(!r.accept(Ipv4Addr::new(10, 0, 0, 10), a), "nicht gefragt");
+        assert!(r.all_answered());
     }
 
     #[test]

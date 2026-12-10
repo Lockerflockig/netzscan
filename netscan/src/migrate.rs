@@ -13,9 +13,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use common::Net4;
 use common::netinfo::normalize_mac;
 use serde::Deserialize;
@@ -86,12 +86,22 @@ fn store_key(ident: &str) -> Option<String> {
     normalize_mac(ident).or_else(|| ident.parse::<Ipv4Addr>().ok().map(|i| i.to_string()))
 }
 
+fn read_json<T: serde::de::DeserializeOwned>(p: &Path) -> Result<T> {
+    let raw = fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
+    serde_json::from_slice(&raw).with_context(|| format!("{} is damaged – it was not imported", p.display()))
+}
+
 /// Übernimmt einen alten Datensatz in `data`. Gibt eine Zusammenfassung zurück.
+///
+/// Erst werden beide Dateien vollständig gelesen; ist eine kaputt, bleibt `data` unverändert.
+/// Die alten Dateien werden hier **nicht** umbenannt – das macht [`mark_done`], nachdem der neue
+/// Speicher sicher geschrieben ist.
 pub fn import(set: &OldSet, data: &mut NetworkStore) -> Result<String> {
+    let known: Option<BTreeMap<String, String>> = set.known.as_deref().map(read_json).transpose()?;
+    let ignored: Option<OldIgnore> = set.ignored.as_deref().map(read_json).transpose()?;
     let mut known_n = 0;
     let mut ignored_n = 0;
-    if let Some(p) = &set.known {
-        let map: BTreeMap<String, String> = serde_json::from_slice(&fs::read(p)?).unwrap_or_default();
+    if let Some(map) = known {
         for (ident, first) in map {
             let Some(key) = store_key(&ident) else { continue };
             let rec = data
@@ -104,8 +114,7 @@ pub fn import(set: &OldSet, data: &mut NetworkStore) -> Result<String> {
             known_n += 1;
         }
     }
-    if let Some(p) = &set.ignored {
-        let ign: OldIgnore = serde_json::from_slice(&fs::read(p)?).unwrap_or_default();
+    if let Some(ign) = ignored {
         data.skip |= ign.skip;
         for (ident, d) in ign.devices {
             let Some(key) = store_key(&ident) else { continue };
@@ -120,28 +129,47 @@ pub fn import(set: &OldSet, data: &mut NetworkStore) -> Result<String> {
             ignored_n += 1;
         }
     }
-    for p in [&set.known, &set.ignored].into_iter().flatten() {
-        let mut to = p.clone().into_os_string();
-        to.push(".migrated");
-        fs::rename(p, to).ok();
-    }
     Ok(format!(
         "Imported from the old netscan ({}): {known_n} known device(s), {ignored_n} on the ignore list.",
         set.key
     ))
 }
 
+/// Benennt die alten Dateien in `*.migrated` um – erst aufrufen, wenn der neue Speicher gespeichert ist.
+pub fn mark_done(set: &OldSet) {
+    for p in [&set.known, &set.ignored].into_iter().flatten() {
+        let mut to = p.clone().into_os_string();
+        to.push(".migrated");
+        fs::rename(p, to).ok();
+    }
+}
+
+/// Ergebnis der automatischen Übernahme: Meldung und – falls übernommen – der Datensatz,
+/// dessen Dateien nach dem Speichern mit [`mark_done`] umbenannt werden.
+pub struct Auto {
+    pub message: String,
+    pub imported: Option<OldSet>,
+}
+
 /// Beim ersten Scan eines Netzes: genau ein passender alter Datensatz → übernehmen;
 /// mehrere (gleiches Subnetz in verschiedenen WLANs) → nur Hinweis.
-pub fn auto(data: &mut NetworkStore, net: &Net4) -> Option<String> {
+pub fn auto(data: &mut NetworkStore, net: &Net4) -> Option<Auto> {
     let matching: Vec<OldSet> = find_old().into_iter().filter(|s| key_matches(&s.key, net)).collect();
     match matching.as_slice() {
         [] => None,
-        [one] => import(one, data).ok(),
-        many => Some(format!(
-            "Old netscan data found for several networks with this subnet ({}). Import one with: netscan migrate NAME",
-            many.iter().map(|s| s.key.as_str()).collect::<Vec<_>>().join(", ")
-        )),
+        [one] => Some(match import(one, data) {
+            Ok(message) => Auto { message, imported: Some(one.clone()) },
+            Err(e) => {
+                Auto { message: format!("Old netscan data {} could not be imported: {e:#}", one.key), imported: None }
+            }
+        }),
+        many => Some(Auto {
+            message: format!(
+                "Old netscan data found for several networks with this subnet ({}). Import one with: netscan migrate NAME",
+                many.iter().map(|s| s.key.as_str()).collect::<Vec<_>>().join(", ")
+            ),
+            imported: None,
+        }),
     }
 }
 
@@ -166,6 +194,7 @@ pub fn command(key: Option<&str>) -> Result<()> {
     let mut st = store::open(&id)?;
     let msg = import(set, &mut st.data)?;
     st.save()?;
+    mark_done(set);
     println!("{msg}");
     Ok(())
 }
@@ -207,7 +236,26 @@ mod tests {
         let r = &data.devices["aa:bb:cc:dd:ee:ff"];
         assert!(r.ignored && r.first_seen == "2026-01-02 03:04" && r.ip == Some(Ipv4Addr::new(10, 0, 0, 7)));
         assert_eq!(data.devices["10.0.0.9"].ip, Some(Ipv4Addr::new(10, 0, 0, 9)));
+        assert!(known.exists(), "umbenannt wird erst nach dem Speichern");
+        mark_done(&set);
         assert!(!known.exists() && dir.join("known-lan-10.0.0.0_24.json.migrated").exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn damaged_old_files_are_reported_and_kept() {
+        let dir = std::env::temp_dir().join(format!("netscan-migrate-broken-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let known = dir.join("known-lan-10.0.0.0_24.json");
+        let ignored = dir.join("ignored-lan-10.0.0.0_24.json");
+        fs::write(&known, r#"{"aa:bb:cc:dd:ee:ff": "2026-01-02T03:04"}"#).unwrap();
+        fs::write(&ignored, r#"{"skip": true, "devices": {,}}"#).unwrap();
+        let set = OldSet { key: "lan-10.0.0.0_24".into(), known: Some(known.clone()), ignored: Some(ignored.clone()) };
+        let mut data = NetworkStore::default();
+        let err = import(&set, &mut data).unwrap_err();
+        assert!(format!("{err:#}").contains("damaged"), "{err:#}");
+        assert!(data.devices.is_empty() && !data.skip, "nichts halb übernommen");
+        assert!(known.exists() && ignored.exists(), "alte Dateien bleiben unangetastet");
         fs::remove_dir_all(&dir).ok();
     }
 }

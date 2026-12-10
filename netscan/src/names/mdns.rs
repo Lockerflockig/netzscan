@@ -5,9 +5,8 @@
 //! und einmal direkt an jedes Gerät. Geräte antworten auf solche „Legacy-Unicast“-Anfragen
 //! direkt an unseren Port – ohne Sonderrechte und ohne Port 5353 zu belegen.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::os::fd::AsRawFd;
 use std::time::Instant;
 
 use super::wire;
@@ -79,38 +78,35 @@ pub fn resolve(ips: &[Ipv4Addr], own_ip: Ipv4Addr, deadline: Instant) -> HashMap
     for ip in ips {
         let _ = sock.send_to(&query(&[*ip]), SocketAddrV4::new(*ip, 5353));
     }
-    let wanted: std::collections::HashSet<Ipv4Addr> = ips.iter().copied().collect();
+    let wanted: HashSet<Ipv4Addr> = ips.iter().copied().collect();
     let mut buf = [0u8; 9000];
     while found.len() < wanted.len() {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() || sock.set_read_timeout(Some(left)).is_err() {
             break;
         }
-        let Ok((n, from)) = sock.recv_from(&mut buf) else { break };
+        let (n, from) = match sock.recv_from(&mut buf) {
+            Ok(r) => r,
+            Err(e) if super::keep_listening(&e) => continue,
+            Err(_) => break,
+        };
         let SocketAddr::V4(from) = from else { continue };
-        for (ip, name) in parse(&buf[..n]) {
-            // Nur Antworten über Geräte, nach denen wir gefragt haben, und nur vom Gerät selbst
-            // oder über die Gruppe – kein Gerät soll anderen Geräten Namen geben können.
-            if wanted.contains(&ip) && (*from.ip() == ip || !found.contains_key(&ip)) {
-                found.insert(ip, name);
-            }
-        }
+        found.extend(own_names(*from.ip(), &buf[..n], &wanted));
     }
     found
 }
 
+/// Namen aus einer Antwort von `from` – nur für Adressen, nach denen wir gefragt haben, und nur
+/// über den Absender selbst. Kein Gerät soll anderen Geräten Namen geben können (sonst könnte
+/// jeder im Netz z. B. den Router „bank-login“ nennen).
+pub fn own_names(from: Ipv4Addr, packet: &[u8], wanted: &HashSet<Ipv4Addr>) -> Vec<(Ipv4Addr, String)> {
+    parse(packet).into_iter().filter(|(ip, _)| *ip == from && wanted.contains(ip)).collect()
+}
+
 fn set_multicast_if(sock: &UdpSocket, ip: Ipv4Addr) {
-    let addr = libc::in_addr { s_addr: u32::from(ip).to_be() };
-    // SAFETY: gültiger Socket, Zeiger auf eine lokale in_addr mit passender Länge.
-    unsafe {
-        libc::setsockopt(
-            sock.as_raw_fd(),
-            libc::IPPROTO_IP,
-            libc::IP_MULTICAST_IF,
-            (&raw const addr).cast(),
-            size_of::<libc::in_addr>() as libc::socklen_t,
-        );
-    }
+    // Ohne Erfolg geht die Gruppen-Anfrage über die Standard-Schnittstelle; die direkten
+    // Anfragen an die Geräte funktionieren trotzdem.
+    let _ = socket2::SockRef::from(sock).set_multicast_if_v4(&ip);
 }
 
 #[cfg(test)]
@@ -149,5 +145,16 @@ mod tests {
         assert!(parse(&query(&[ip])).is_empty());
         // abgeschnittene Antwort: kein Absturz, kein Ergebnis
         assert!(parse(&p[..p.len() - 3]).is_empty());
+    }
+
+    #[test]
+    fn only_the_device_itself_may_name_itself() {
+        let router = Ipv4Addr::new(192, 168, 1, 1);
+        let attacker = Ipv4Addr::new(192, 168, 1, 66);
+        let wanted: HashSet<Ipv4Addr> = [router].into();
+        let fake = answer(router, &[b"bank-login", b"local"]);
+        assert!(own_names(attacker, &fake, &wanted).is_empty(), "fremdes Gerät benennt den Router");
+        assert_eq!(own_names(router, &fake, &wanted), vec![(router, "bank-login.local".to_string())]);
+        assert!(own_names(attacker, &answer(attacker, &[b"x"]), &wanted).is_empty(), "nicht gefragt");
     }
 }
