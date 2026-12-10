@@ -28,6 +28,8 @@ const paths: Record<string, string> = {
   grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
   download: 'M12 4v11M7 10l5 5 5-5M4 20h16',
   upload: 'M12 20V9M7 14l5-5 5 5M4 4h16',
+  minimize: 'M6 12h12',
+  maximize: 'M6 6h12v12H6z',
 }
 </script>
 

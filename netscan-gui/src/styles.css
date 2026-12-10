@@ -1,6 +1,7 @@
 /* netscan-gui – schlicht, dunkel, eckige Panels.
-   Transparenz: data-transparency auf <html> (off | background | glass) und die Variablen
-   --bg-alpha (Fensterhintergrund) und --panel-alpha (Panels, nur glass). */
+   Transparenz: data-transparency auf <html> (off | background | glass | clear) und die Variablen
+   --bg-alpha (Fensterhintergrund) und --panel-alpha (Panels: glass = Milchglas, clear = 0).
+   --text und --muted sind einstellbar; die übrigen Textfarben werden daraus gemischt. */
 
 :root {
   --bg-rgb: 15, 17, 21;
@@ -15,9 +16,9 @@
   --line: #262b35;
   --line-soft: #1f232b;
   --text: #e7e9ee;
-  --text-2: #b4bac5;
   --muted: #9ba3b0;
-  --faint: #7d8594;
+  --text-2: color-mix(in srgb, var(--text) 72%, var(--muted));
+  --faint: color-mix(in srgb, var(--muted) 80%, transparent);
   --accent: #2370cd;
   --accent-text: #6aabf1;
   --select: #1c2433;
@@ -51,17 +52,37 @@ body {
   overflow: hidden;
 }
 
-/* Glas: Panels durchscheinend und verschwommen. Was hinter dem Fenster liegt, verwischt der
-   Compositor (KWin, Hyprland, picom …); innerhalb des Fensters macht es backdrop-filter. */
-[data-transparency='glass'] .panel,
-[data-transparency='glass'] .menu,
-[data-transparency='glass'] .popover {
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-}
-[data-transparency='background'] .panel,
+/* Milchglas: Das Betriebssystem kann nur das ganze Fenster weichzeichnen, nicht einzelne
+   Bereiche. Deshalb bleibt der Hintergrund klar, und die Panels bekommen eine getönte,
+   leicht körnige Fläche mit hellem Rand. */
 [data-transparency='glass'] .panel {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .05 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+    linear-gradient(160deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.015)),
+    var(--panel);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+[data-transparency='background'] .panel {
   border-color: rgba(255, 255, 255, 0.08);
+}
+/* Alles durchsichtig: Panels nur noch als Rahmen; ein Schatten hält den Text lesbar. */
+[data-transparency='clear'] .panel {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+[data-transparency='clear'] body {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+[data-transparency='clear'] input,
+[data-transparency='clear'] select,
+[data-transparency='clear'] textarea {
+  background-color: rgba(0, 0, 0, 0.3);
+}
+/* Menüs liegen über dem Inhalt: der wird darunter weichgezeichnet (das geht innerhalb des Fensters). */
+.menu,
+.popover {
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 a {

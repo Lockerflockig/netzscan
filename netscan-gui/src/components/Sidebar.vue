@@ -1,22 +1,21 @@
 <script setup lang="ts">
-// Seitenleiste: eingeklappt nur Symbole; sie klappt auf, sobald die Maus in die Nähe des
-// linken Rands kommt (oder per Tastatur hineingesprungen wird), und nach dem Verlassen wieder zu.
+// Seitenleiste: eingeklappt ganz unsichtbar; sie erscheint, sobald die Maus an den linken
+// Fensterrand kommt (oder per Tastatur hineingesprungen wird), und verschwindet nach dem Verlassen.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import { app, currentNetwork, selectNetwork, settings, type View } from '../state'
 import { ago } from '../logic'
 
 const open = ref(false)
-const RAIL = 52
 const WIDE = 232
-const NEAR = 28 // so nah am Rand klappt sie auf
+const EDGE = 10 // so nah am linken Fensterrand erscheint sie (Pixel)
 let closeTimer: number | undefined
 
 const collapsed = computed(() => settings.sidebarAutoHide && !open.value)
 
 function onMove(e: MouseEvent) {
   if (!settings.sidebarAutoHide) return
-  if (e.clientX <= RAIL + NEAR) {
+  if (e.clientX <= EDGE) {
     clearTimeout(closeTimer)
     open.value = true
   } else if (open.value && e.clientX > WIDE + 24) {
@@ -55,7 +54,7 @@ async function pick(id: string) {
 </script>
 
 <template>
-  <div class="slot" :style="{ width: settings.sidebarAutoHide ? RAIL + 'px' : WIDE + 'px' }">
+  <div class="slot" :style="{ width: settings.sidebarAutoHide ? '0px' : WIDE + 'px' }">
     <nav
       class="sidebar panel"
       :class="{ collapsed, overlay: settings.sidebarAutoHide && open }"
@@ -140,17 +139,22 @@ async function pick(id: string) {
   padding: 14px 10px;
   background: var(--rail);
   overflow: hidden;
-  transition: width 0.15s ease;
+  transition:
+    opacity 0.15s ease,
+    transform 0.15s ease;
 }
+/* Eingeklappt: unsichtbar und nicht anklickbar, bleibt aber per Tab erreichbar (öffnet dann). */
 .sidebar.collapsed {
-  width: 52px;
-  padding: 14px 7px;
+  opacity: 0;
+  transform: translateX(-24px);
+  pointer-events: none;
 }
 .sidebar.overlay {
   box-shadow: 12px 0 32px rgba(0, 0, 0, 0.4);
-}
-.collapsed .wide-only {
-  display: none;
+  /* liegt über dem Inhalt: den darunter weichzeichnen, damit sie auch durchsichtig lesbar bleibt */
+  background: rgba(12, 14, 18, max(var(--panel-alpha), 0.88));
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
 }
 .brand {
   display: flex;

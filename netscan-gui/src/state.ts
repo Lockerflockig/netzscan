@@ -3,12 +3,13 @@
 
 import { reactive, watch } from 'vue'
 import { api, message } from './api'
-import { DEFAULT_HIDE, type HideOptions, type SortKey } from './logic'
+import { appearanceVars, DEFAULT_HIDE, MUTED_COLOR, TEXT_COLOR, type HideOptions, type SortKey, type Transparency } from './logic'
 import type { Category, DeviceRow, ExpectedRow, OpenPort, Overview, ScanRequest, ScanSummary } from './types'
 
 export type View = 'devices' | 'expected' | 'networks' | 'history' | 'compare' | 'settings'
-/** off = deckend; background = nur der Fensterhintergrund verschwindet; glass = Panels durchscheinend. */
-export type Transparency = 'off' | 'background' | 'glass'
+/** off = deckend; background = nur der Fensterhintergrund verschwindet; glass = Panels als Milchglas;
+ *  clear = alles durchsichtig (Panels ohne Hintergrund). */
+export type { Transparency }
 export type DeviceView = 'table' | 'tiles' | 'vendor'
 
 export interface Settings {
@@ -17,6 +18,9 @@ export interface Settings {
   backgroundOpacity: number
   /** Deckkraft der Panels in Prozent (nur glass). */
   panelOpacity: number
+  /** Textfarben (#rrggbb): Haupttext und Nebentext. */
+  textColor: string
+  mutedColor: string
   sidebarAutoHide: boolean
   /** Automatisch scannen, solange das Fenster offen ist: Sekunden, 0 = aus. */
   autoScan: number
@@ -33,6 +37,8 @@ const DEFAULTS: Settings = {
   transparency: 'off',
   backgroundOpacity: 0,
   panelOpacity: 78,
+  textColor: TEXT_COLOR,
+  mutedColor: MUTED_COLOR,
   sidebarAutoHide: true,
   autoScan: 0,
   notify: true,
@@ -61,15 +67,11 @@ watch(settings, (s) => localStorage.setItem(KEY, JSON.stringify(s)), { deep: tru
 export function applyAppearance() {
   const root = document.documentElement
   root.dataset.transparency = settings.transparency
-  root.style.setProperty('--bg-alpha', String(settings.transparency === 'off' ? 1 : settings.backgroundOpacity / 100))
-  root.style.setProperty('--panel-alpha', String(settings.transparency === 'glass' ? settings.panelOpacity / 100 : 1))
+  for (const [k, v] of Object.entries(appearanceVars(settings))) root.style.setProperty(k, v)
 }
-watch(() => [settings.transparency, settings.backgroundOpacity, settings.panelOpacity], applyAppearance)
-// Unter Windows legt das System den Weichzeichner hinter das Fenster (unter Linux: der Compositor).
 watch(
-  () => settings.transparency,
-  (t) => void api.setGlass(t === 'glass').catch(() => {}),
-  { immediate: true },
+  () => [settings.transparency, settings.backgroundOpacity, settings.panelOpacity, settings.textColor, settings.mutedColor],
+  applyAppearance,
 )
 
 export interface Toast {

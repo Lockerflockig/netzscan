@@ -222,12 +222,12 @@ export function compressIps(ips: string[]): string {
   return parts.join(', ')
 }
 
-/** Hinweis zum Weichzeichnen hinter dem Fenster, je nach Betriebssystem (`info().os`). */
+/** Hinweis zur Transparenz, je nach Betriebssystem (`info().os`). Das System kann nur das ganze
+ *  Fenster weichzeichnen, deshalb arbeitet netscan ohne Blur des Desktops. */
 export function glassHint(os: string): string {
-  if (os === 'windows') {
-    return 'Windows blurs what is behind the window itself (Acrylic on Windows 11, a simpler blur on Windows 10). Panels stop at 45 % so text stays readable.'
-  }
-  return 'Needs a desktop with a compositor. Blur behind the window comes from the desktop (for example KWin with its blur effect, Hyprland or picom); without it the panels are just see-through. Panels stop at 45 % so text stays readable.'
+  const common = 'Glass panels are frosted and tinted; what is behind the window is not blurred. Panels stop at 45 % so text stays readable.'
+  if (os === 'windows') return `Windows shows the desktop through the window. ${common}`
+  return `Needs a compositor (KWin, Hyprland, Sway, picom …). ${common} If your compositor blurs the whole window, switch that off for netscan to keep it clear, e.g. on Hyprland a windowrule with noblur for its class (see hyprctl clients).`
 }
 
 /** Ruft `step` alle `ms` Millisekunden auf, bis es `true` liefert oder `stop()` kommt.
@@ -260,5 +260,29 @@ export function poller(step: () => Promise<boolean>, ms: number, onDone?: () => 
       on = false
       clearTimeout(timer)
     },
+  }
+}
+
+export type Transparency = 'off' | 'background' | 'glass' | 'clear'
+export const TEXT_COLOR = '#e7e9ee'
+export const MUTED_COLOR = '#9ba3b0'
+
+/** CSS-Variablen für das Aussehen (werden auf <html> gesetzt). */
+export function appearanceVars(s: {
+  transparency: Transparency
+  backgroundOpacity: number
+  panelOpacity: number
+  textColor: string
+  mutedColor: string
+}): Record<string, string> {
+  const hex = (c: string, fallback: string) => (/^#[0-9a-f]{6}$/i.test(c) ? c : fallback)
+  const t = s.transparency
+  const bg = t === 'off' ? 1 : s.backgroundOpacity / 100
+  const panel = t === 'glass' ? s.panelOpacity / 100 : t === 'clear' ? 0 : 1
+  return {
+    '--bg-alpha': String(bg),
+    '--panel-alpha': String(panel),
+    '--text': hex(s.textColor, TEXT_COLOR),
+    '--muted': hex(s.mutedColor, MUTED_COLOR),
   }
 }

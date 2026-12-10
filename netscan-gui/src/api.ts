@@ -52,7 +52,14 @@ const tauriApi = {
   },
   cancelPorts: () => invoke<void>('cancel_ports'),
   info: () => invoke<Info>('info'),
-  setGlass: (enabled: boolean) => invoke<void>('set_glass', { enabled }),
+  /** Eigene Titelleiste: Fenster minimieren, maximieren/wiederherstellen, schließen. */
+  windowAction: async (action: 'minimize' | 'maximize' | 'close') => {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window')
+    const w = getCurrentWindow()
+    if (action === 'minimize') await w.minimize()
+    else if (action === 'maximize') await w.toggleMaximize()
+    else await w.close()
+  },
   expected: (networkId: string) => invoke<ExpectedRow[]>('expected', { networkId }),
   expectAdd: (networkId: string, name: string, ip: string, mac: string, note: string) =>
     invoke<ExpectedRow[]>('expect_add', { networkId, name, ip, mac: mac || null, note }),

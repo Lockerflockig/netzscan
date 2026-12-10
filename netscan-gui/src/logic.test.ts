@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ago, compressIps, DEFAULT_HIDE, expectStatusLabel, glassHint, poller, formatPorts, groupByVendor, isHidden, parsePorts, shortIp, shortVendor, simpleMatch, sortDevices } from './logic'
+import { ago, compressIps, DEFAULT_HIDE, expectStatusLabel, appearanceVars, glassHint, poller, formatPorts, groupByVendor, isHidden, parsePorts, shortIp, shortVendor, simpleMatch, sortDevices } from './logic'
 import type { DeviceRow } from './types'
 
 function dev(p: Partial<DeviceRow>): DeviceRow {
@@ -81,6 +81,8 @@ describe('glassHint', () => {
     expect(glassHint('windows')).toContain('Windows')
     expect(glassHint('windows')).not.toContain('compositor')
     expect(glassHint('linux')).toContain('compositor')
+    expect(glassHint('linux')).toContain('noblur')
+    expect(glassHint('windows')).not.toContain('Acrylic')
   })
 })
 
@@ -131,5 +133,31 @@ describe('poller', () => {
     expect(done).toBe(true)
     expect(p.running).toBe(false)
     vi.useRealTimers()
+  })
+})
+
+describe('appearanceVars', () => {
+  const base = { backgroundOpacity: 20, panelOpacity: 70, textColor: '#e7e9ee', mutedColor: '#9ba3b0' }
+  it('keeps everything solid when transparency is off', () => {
+    const v = appearanceVars({ ...base, transparency: 'off' })
+    expect(v['--bg-alpha']).toBe('1')
+    expect(v['--panel-alpha']).toBe('1')
+  })
+  it('background only: window clear, panels solid', () => {
+    const v = appearanceVars({ ...base, transparency: 'background' })
+    expect(v['--bg-alpha']).toBe('0.2')
+    expect(v['--panel-alpha']).toBe('1')
+  })
+  it('frosted glass: panels tinted with the chosen opacity', () => {
+    expect(appearanceVars({ ...base, transparency: 'glass' })['--panel-alpha']).toBe('0.7')
+  })
+  it('see-through: panels have no background at all', () => {
+    const v = appearanceVars({ ...base, transparency: 'clear' })
+    expect(v['--panel-alpha']).toBe('0')
+    expect(v['--bg-alpha']).toBe('0.2')
+  })
+  it('uses the chosen text colours and falls back on invalid ones', () => {
+    expect(appearanceVars({ ...base, transparency: 'off', textColor: '#ffffff' })['--text']).toBe('#ffffff')
+    expect(appearanceVars({ ...base, transparency: 'off', mutedColor: 'red; x' })['--muted']).toBe('#9ba3b0')
   })
 })

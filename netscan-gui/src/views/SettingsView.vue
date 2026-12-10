@@ -3,7 +3,7 @@
 import { computed, onMounted, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import { api, message } from '../api'
-import { formatPorts, glassHint, parsePorts } from '../logic'
+import { formatPorts, glassHint, MUTED_COLOR, parsePorts, TEXT_COLOR } from '../logic'
 import { app, attempt, loadCategories, loadDevices, loadOverview, settings, toast, type Transparency } from '../state'
 import type { ImportReport, Info } from '../types'
 
@@ -46,8 +46,13 @@ onMounted(async () => {
 const modes: { value: Transparency; title: string; text: string }[] = [
   { value: 'off', title: 'Off', text: 'Solid window.' },
   { value: 'background', title: 'Background only', text: 'The window background disappears, panels stay solid.' },
-  { value: 'glass', title: 'Glass panels', text: 'Panels become see-through; what is behind them is blurred.' },
+  { value: 'glass', title: 'Glass panels', text: 'Background clear, panels like frosted glass (tinted).' },
+  { value: 'clear', title: 'See-through', text: 'Everything clear: panels only keep their frame. Pick text colours that suit your desktop.' },
 ]
+function resetColors() {
+  settings.textColor = TEXT_COLOR
+  settings.mutedColor = MUTED_COLOR
+}
 
 // Eigene Port-Kategorien bearbeiten (eingebaute bleiben fest).
 interface Draft {
@@ -111,9 +116,14 @@ async function save() {
         </label>
         <p class="faint">{{ glassHint(info?.os ?? 'linux') }}</p>
       </div>
+      <div class="colors">
+        <label class="color"><input v-model="settings.textColor" type="color" /> Text</label>
+        <label class="color"><input v-model="settings.mutedColor" type="color" /> Secondary text</label>
+        <button class="btn ghost small" @click="resetColors">Default colours</button>
+      </div>
       <label class="check" style="margin-top: 8px">
         <input v-model="settings.sidebarAutoHide" type="checkbox" />
-        Fold the sidebar automatically (it opens when the mouse comes near the left edge)
+        Hide the sidebar automatically (it appears when the mouse touches the left edge of the window)
       </label>
     </section>
 
@@ -275,8 +285,30 @@ p {
   flex: 0 0 18%;
 }
 .preview[data-mode='glass'] i {
-  background: rgba(21, 24, 30, 0.6);
-  backdrop-filter: blur(3px);
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.03)), rgba(21, 24, 30, 0.55);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+.preview[data-mode='clear'] i {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+.colors {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 10px;
+}
+.color {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.color input {
+  width: 32px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  background: none;
 }
 .sliders {
   display: flex;

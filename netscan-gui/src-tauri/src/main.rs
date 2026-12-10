@@ -9,7 +9,6 @@
 
 mod commands;
 mod dto;
-mod glass;
 
 fn main() {
     tauri::Builder::default()
@@ -43,7 +42,6 @@ fn main() {
             commands::scan_ports,
             commands::cancel_ports,
             commands::info,
-            glass::set_glass,
         ])
         .run(tauri::generate_context!())
         .expect("netscan-gui could not start");

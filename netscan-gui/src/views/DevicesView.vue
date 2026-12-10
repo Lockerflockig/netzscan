@@ -105,7 +105,7 @@ function useSaved(name: string) {
       <div class="title">
         <h1>Devices</h1>
         <span v-if="net" class="muted">
-          {{ net.label }} · <span class="mono">{{ net.net }}</span>
+          <template v-if="net.label !== net.net">{{ net.label }} · </template><span class="mono">{{ net.net }}</span>
           <template v-if="net.gateway"> · gateway <span class="mono">{{ net.gateway }}</span></template>
         </span>
         <span v-else class="muted">{{ app.overview?.currentError ?? 'No network yet – start a scan.' }}</span>
