@@ -58,6 +58,28 @@ pub fn save(snap: &Snapshot) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Legt einen Scan aus einer Exportdatei unter seinem Namen ab, falls es ihn noch nicht gibt,
+/// und kürzt danach auf [`keep()`]. `true`, wenn er neu war (und nicht gleich wieder wegfiel).
+pub fn insert(network_id: &str, name: &str, snap: &Snapshot) -> Result<bool> {
+    let valid = name.starts_with("scan-")
+        && name.ends_with(".json")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+    if !valid {
+        anyhow::bail!("invalid history file name in the export: {name}");
+    }
+    let dir = dir(network_id)?;
+    let path = dir.join(name);
+    if path.exists() {
+        return Ok(false);
+    }
+    fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    store::write_atomic(&path, &serde_json::to_vec_pretty(snap)?)?;
+    for (old, _) in list(network_id)?.into_iter().skip(keep()) {
+        fs::remove_file(&old).ok();
+    }
+    Ok(path.exists())
+}
+
 /// Alle gespeicherten Scans eines Netzes, neuester zuerst. Unlesbare Dateien werden übersprungen.
 pub fn list(network_id: &str) -> Result<Vec<(PathBuf, Snapshot)>> {
     let dir = dir(network_id)?;

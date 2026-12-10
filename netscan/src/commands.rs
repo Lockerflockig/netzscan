@@ -740,3 +740,48 @@ mod free_tests {
         assert_eq!(compress_ips(&[]), "  (none)");
     }
 }
+
+/// `netscan export`.
+pub fn export(output: Option<&std::path::Path>, history: bool, network: Option<&str>) -> Result<()> {
+    let b = crate::export::build(history, network)?;
+    let default = format!("netscan-export-{}.json", chrono::Local::now().format("%Y-%m-%d"));
+    let path = output.map(std::path::Path::to_path_buf).unwrap_or_else(|| default.into());
+    std::fs::write(&path, serde_json::to_vec_pretty(&b)?)
+        .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))?;
+    let devices: usize = b.networks.iter().map(|n| n.devices.len()).sum();
+    let snaps: usize = b.history.values().map(Vec::len).sum();
+    println!(
+        "Saved {} networks, {devices} devices, {} filters, {} port categories{} to {}",
+        b.networks.len(),
+        b.filters.len(),
+        b.port_categories.len(),
+        if history { format!(", {snaps} saved scans") } else { String::new() },
+        path.display()
+    );
+    Ok(())
+}
+
+/// `netscan import`.
+pub fn import(file: &std::path::Path, dry_run: bool) -> Result<()> {
+    let bytes = std::fs::read(file).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", file.display()))?;
+    let b = crate::export::parse(&bytes)?;
+    let r = crate::export::import(&b, dry_run)?;
+    let s = style();
+    println!(
+        "{}{}{}{} networks new · devices {} new, {} merged · {} expected · {} filters · {} port categories · {} saved scans",
+        s.bold,
+        if dry_run { "Would import: " } else { "Imported: " },
+        s.reset,
+        r.networks_added,
+        r.devices_added,
+        r.devices_merged,
+        r.expected_added,
+        r.filters_added,
+        r.categories_added,
+        r.snapshots_added,
+    );
+    for line in &r.skipped {
+        println!("{}  kept local: {line}{}", s.yellow, s.reset);
+    }
+    Ok(())
+}

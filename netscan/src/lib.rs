@@ -7,6 +7,7 @@ pub mod config;
 pub mod conflict;
 pub mod device;
 pub mod expect;
+pub mod export;
 pub mod filter;
 pub mod find;
 pub mod free;

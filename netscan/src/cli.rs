@@ -66,6 +66,25 @@ pub enum Cmd {
         #[arg(value_name = "IP|MAC|ALIAS")]
         target: String,
     },
+    /// Save devices, names, ignore list, expected devices, filters and port categories to a file
+    Export {
+        /// Output file (default: netscan-export-<date>.json)
+        #[arg(short, long)]
+        output: Option<std::path::PathBuf>,
+        /// Include the saved scans (history)
+        #[arg(long)]
+        history: bool,
+        /// Only this network (id or name, see `netscan net list`)
+        #[arg(long)]
+        network: Option<String>,
+    },
+    /// Merge an export file into your data (nothing local is overwritten)
+    Import {
+        file: std::path::PathBuf,
+        /// Only show what would change
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Check which TCP ports of a device are open, e.g. `netscan ports nas -c web,files`
     Ports(PortsArgs),
     /// Import data of the old Python netscan (without NAME: list what is there)

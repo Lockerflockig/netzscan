@@ -30,6 +30,10 @@ fn main() -> ExitCode {
         Some(Cmd::Expect { cmd }) => commands::expect(cmd),
         Some(Cmd::Free { all, json }) => commands::free(*all, *json).map(|()| true),
         Some(Cmd::Test { target }) => commands::test(target),
+        Some(Cmd::Export { output, history, network }) => {
+            commands::export(output.as_deref(), *history, network.as_deref()).map(|()| true)
+        }
+        Some(Cmd::Import { file, dry_run }) => commands::import(file, *dry_run).map(|()| true),
         Some(Cmd::Migrate { name }) => migrate::command(name.as_deref()).map(|()| true),
         Some(Cmd::Completions { shell }) => {
             // Erst in einen Puffer: so führt ein geschlossenes Rohr (`| head`) nicht zum Absturz.
