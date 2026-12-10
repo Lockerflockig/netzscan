@@ -2,7 +2,7 @@
 //!
 //! Alles ohne Administratorrechte und ohne Npcap.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -12,7 +12,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{
-    AF_INET, NlnsDelay, NlnsPermanent, NlnsProbe, NlnsReachable, NlnsStale, SOCKADDR_IN, SOCKET_ADDRESS,
+    AF_INET, AF_INET6, NlnsDelay, NlnsPermanent, NlnsProbe, NlnsReachable, NlnsStale, SOCKADDR_IN, SOCKET_ADDRESS,
 };
 use windows_sys::Win32::System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW};
 
@@ -161,6 +161,41 @@ pub fn arp_cache_mac(ip: Ipv4Addr) -> Option<String> {
         FreeMibTable(table.cast());
     }
     found
+}
+
+/// Bekannte IPv6-Nachbarn (Adresse, MAC) aus der Nachbartabelle von Windows.
+/// Ohne Multicast- und unspezifizierte Adressen.
+pub fn neighbors6() -> Vec<(Ipv6Addr, String)> {
+    let mut table: *mut MIB_IPNET_TABLE2 = std::ptr::null_mut();
+    // SAFETY: wie bei arp_cache_mac.
+    if unsafe { GetIpNetTable2(AF_INET6, &mut table) } != NO_ERROR || table.is_null() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    // SAFETY: wie bei arp_cache_mac; AF_INET6-Zeilen enthalten eine SOCKADDR_IN6.
+    unsafe {
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        for r in rows {
+            if r.Address.si_family != AF_INET6
+                || r.PhysicalAddressLength != 6
+                || ![NlnsReachable, NlnsStale, NlnsDelay, NlnsProbe, NlnsPermanent].contains(&r.State)
+            {
+                continue;
+            }
+            let ip = Ipv6Addr::from(r.Address.Ipv6.sin6_addr.u.Byte);
+            if ip.is_multicast() || ip.is_unspecified() {
+                continue;
+            }
+            let mut b = [0u8; 6];
+            b.copy_from_slice(&r.PhysicalAddress[..6]);
+            let mac = mac_string(&b);
+            if mac != "00:00:00:00:00:00" && !mac.starts_with("33:33:") {
+                out.push((ip, mac));
+            }
+        }
+        FreeMibTable(table.cast());
+    }
+    out
 }
 
 /// Name dieses Rechners (DNS-Hostname, wie `hostname` ihn zeigt).

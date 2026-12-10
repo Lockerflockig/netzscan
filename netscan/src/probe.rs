@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, bail};
 use common::protocol::{Host4, Host6, NetInfo, ProbeEvent};
 
+pub mod sendarp;
+
 /// Pfad zum Probe; der Installer trägt ihn beim Bauen ein (`NETSCAN_PROBE_PATH`).
 pub const PROBE_PATH: &str = match option_env!("NETSCAN_PROBE_PATH") {
     Some(p) => p,
@@ -43,7 +45,16 @@ pub struct ProbeResult {
 
 /// Führt einen Scan aus. `on_event` wird für jedes Ereignis sofort aufgerufen (für Live-Anzeige);
 /// gibt es `ControlFlow::Break` zurück, wird der Probe beendet und das Teilergebnis geliefert.
-pub fn run(exclude: &[Ipv4Addr], mut on_event: impl FnMut(&ProbeEvent) -> ControlFlow<()>) -> Result<ProbeResult> {
+pub fn run(exclude: &[Ipv4Addr], on_event: impl FnMut(&ProbeEvent) -> ControlFlow<()>) -> Result<ProbeResult> {
+    #[cfg(windows)]
+    return sendarp::run(exclude, on_event);
+    #[cfg(not(windows))]
+    run_probe(exclude, on_event)
+}
+
+/// Linux: der Scan läuft im Hilfsprogramm `netscan-probe` mit `cap_net_raw`.
+#[cfg_attr(windows, allow(dead_code))]
+fn run_probe(exclude: &[Ipv4Addr], mut on_event: impl FnMut(&ProbeEvent) -> ControlFlow<()>) -> Result<ProbeResult> {
     let path = probe_path();
     let mut child = Command::new(&path)
         .stdin(Stdio::piped())

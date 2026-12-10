@@ -38,6 +38,28 @@ const SYSTEM_FILES: &[&str] = &[
     "/usr/share/misc/oui.txt",
 ];
 
+/// Wo nach einer Herstellerliste gesucht wird: neben dem Programm (so liefert das
+/// Windows-Setup sie mit), im Einstellungsordner, bei Nmap unter Windows, dann [`SYSTEM_FILES`].
+fn candidate_files() -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        out.push(dir.join("oui.txt"));
+        out.push(dir.join("nmap-mac-prefixes"));
+    }
+    if let Some(dir) = crate::config::path().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        out.push(dir.join("oui.txt"));
+    }
+    if cfg!(windows) {
+        for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+            if let Some(dir) = std::env::var_os(var) {
+                out.push(std::path::PathBuf::from(dir).join("Nmap").join("nmap-mac-prefixes"));
+            }
+        }
+    }
+    out.extend(SYSTEM_FILES.iter().map(std::path::PathBuf::from));
+    out
+}
+
 /// Erlaubte Präfixlängen in Hex-Zeichen: MA-L (OUI), MA-M, MA-S – aufsteigend.
 const PREFIX_LENS: [usize; 3] = [6, 7, 9];
 
@@ -50,7 +72,7 @@ pub struct Vendors {
 impl Vendors {
     /// Lädt die erste Herstellerliste des Systems, die Einträge liefert. Fertig, nichts zu tun.
     pub fn load_system() -> Vendors {
-        for path in SYSTEM_FILES {
+        for path in candidate_files() {
             if let Ok(text) = std::fs::read_to_string(path) {
                 let v = Vendors::parse(&text);
                 if !v.is_empty() {
