@@ -35,13 +35,13 @@ jobs:
           Copy-Item target/release/netscan.exe netscan-gui/src-tauri/binaries/netscan-x86_64-pc-windows-msvc.exe
           # Herstellerliste der IEEE (öffentlich). Der Server lehnt Anfragen ohne User-Agent ab.
           $ua = @{ 'User-Agent' = 'Mozilla/5.0 (netscan build)' }
-          for ($i = 1; $i -le 4; $i++) {
+          for ($i = 1; $i -le 6; $i++) {
             try {
-              Invoke-WebRequest https://standards-oui.ieee.org/oui/oui.txt -Headers $ua -OutFile netscan-gui/src-tauri/resources/oui.txt
+              Invoke-WebRequest https://standards-oui.ieee.org/oui/oui.txt -Headers $ua -OutFile netscan-gui/src-tauri/resources/oui.txt -TimeoutSec 120
               break
             } catch {
-              if ($i -eq 4) { throw }
-              Start-Sleep -Seconds (5 * $i)
+              if ($i -eq 6) { throw }
+              Start-Sleep -Seconds (20 * $i)
             }
           }
           if ((Get-Item netscan-gui/src-tauri/resources/oui.txt).Length -lt 1MB) { throw "oui.txt looks incomplete" }
