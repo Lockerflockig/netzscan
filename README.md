@@ -1,8 +1,9 @@
 # netscan
 
 Zeigt alle Geräte im gerade verbundenen Netz: IPv4, IPv6, MAC, Hersteller, Name, Antwortzeit. Merkt sich
-Geräte pro Netz, markiert neue, blendet bekannte auf Wunsch aus, sucht gezielt nach Geräten und hebt die
-letzten 3 Scans auf.
+Geräte pro Netz, markiert neue, blendet bekannte auf Wunsch aus, sucht gezielt nach Geräten, prüft offene
+Ports und hebt die letzten 10 Scans auf. Wahlweise im Terminal oder in einer eigenen Desktop-App
+([netscan-gui](#desktop-app-optional)).
 
 Rust-Neufassung der Python-Version. Planung und Entscheidungen: [KONZEPT.md](KONZEPT.md).
 
@@ -14,11 +15,13 @@ Rust-Neufassung der Python-Version. Planung und Entscheidungen: [KONZEPT.md](KON
 | 2 | `netscan-probe`: ARP-Scan IPv4 | ✅ |
 | 3 | Tabelle, Speicherung pro Netz, „NEW“, Ignore-Liste | ✅ |
 | 4 | Namen (DNS, mDNS, NetBIOS) | ✅ |
-| 5 | Verlauf (3 Scans), `history compare` | ✅ |
+| 5 | Verlauf (10 Scans, einstellbar), `history compare` | ✅ |
 | 6 | IPv6 (Echo an alle Knoten, MAC aus der Antwort) | ✅ – nur mit Unit-Tests geprüft, **bitte auf Void testen** |
 | 7 | TUI (feste Kopfzeile, Scrollen, Sortieren, Filter, Details) | ✅ |
 | 8 | `find`, `watch`, Filter, gespeicherte Filter | ✅ |
 | 9 | Alias, Wake-on-LAN, `--json/--format/--stats`, Migration der Python-Daten | ✅ |
+| 10 | Port-Check (`netscan ports`, Kategorien), Teil-Scans (`--range`, `--only-new`) | ✅ |
+| 11 | Desktop-App (Tauri + Vue): Geräte, Netze, Verlauf, Vergleich, Einstellungen | ✅ – Oberfläche im Demomodus geprüft, **bitte auf echtem Rechner testen** |
 
 ## Übungsaufgaben
 
@@ -47,6 +50,18 @@ Befehl mit root-Rechten vorher an und richtet ein:
   Besitzer `root:netscan`, Rechte `0750`, Capability `cap_net_raw` – **kein sudo zur Laufzeit**
 - Gruppe `netscan` mit dir als Mitglied (danach einmal ab- und wieder anmelden)
 - Startmenü-Eintrag und Vervollständigung für bash, fish und zsh (fish/zsh nur, wenn installiert)
+
+**Desktop-App (optional):** zusätzlich `npm` (Node.js 20+) und die WebKitGTK-4.1-Entwicklerdateien
+(`webkit2gtk-devel` auf Void, `webkit2gtk-4.1` auf Arch, `libwebkit2gtk-4.1-dev` auf Debian/Ubuntu,
+`webkit2gtk4.1-devel` auf Fedora). Dann:
+
+```bash
+cargo xtask install --gui
+```
+
+Das baut die Oberfläche, bettet sie ins Programm ein und installiert `netscan-gui` neben `netscan`, mit
+eigenem Startmenü-Eintrag „netscan GUI“. Ein späteres `cargo xtask install` aktualisiert die App mit (nach
+Rückfrage). Ohne `--gui` braucht netscan weder Node noch WebKitGTK.
 
 ```bash
 cargo xtask check                 # alles richtig eingerichtet?
@@ -89,6 +104,53 @@ netscan scan --no-names       # schneller, ohne Namensauflösung
 netscan scan vendor:apple     # nur passende Geräte (Filter siehe unten)
 netscan scan --csv out.csv    # zusätzlich als CSV speichern
 netscan scan --json           # JSON statt Tabelle
+```
+
+### Desktop-App (optional)
+
+`netscan-gui` nutzt dieselben Daten wie `netscan` (Geräte, Aliase, Ignore-Liste, Verlauf, Filter) –
+beides lässt sich gemischt verwenden.
+
+- **Seitenleiste** klappt von selbst zu und öffnet sich, wenn die Maus an den linken Rand kommt
+  (in den Einstellungen abschaltbar; die Nadel oben hält sie offen). Darin auch der Netzwechsel.
+- **Geräte**: Tabelle, Kacheln oder nach Hersteller gruppiert; Filterfeld mit derselben Syntax wie
+  `find` (inkl. `@gespeichert`); **Ausblenden**-Menü für offline, ignoriert, neu, Zufalls-MAC,
+  ohne Namen und einzelne Hersteller. Detailspalte mit eigenem Namen, Adressen und offenen Ports.
+- **Rechtsklick** (oder Kontextmenü-Taste / Shift+F10) auf ein Gerät: Details, Umbenennen, Kopieren,
+  **Ports scannen** (alle, nach Kategorie oder eigene Ports), Wake-on-LAN, Hersteller ausblenden,
+  Ignorieren.
+- **Scan** (F5): der Pfeil daneben öffnet die Optionen – ganzes Netz oder nur ein Bereich, nur neue
+  Geräte suchen, Ignorierte einbeziehen, Namen suchen, im Verlauf speichern.
+- **Netze**: alle bekannten Netze, umbenennen, Ignorierte gar nicht scannen.
+- **Verlauf** pro Netz: Geräte je Scan als Balken, Klick zeigt Änderungen und den damaligen Stand.
+- **Vergleich**: zwei beliebige Scans eines Netzes (oder ein frischer Scan gegen einen gespeicherten),
+  als eine Liste oder nebeneinander; + neu, − weg, ↔ neue IP.
+- **Einstellungen**: Transparenz *aus* / *nur Hintergrund* (Panels bleiben deckend) / *Glas-Panels*
+  (durchscheinend, Hintergrund darunter weichgezeichnet), mit Reglern; eigene Port-Kategorien.
+
+Transparenz braucht einen Compositor (KWin, Mutter, Hyprland, Sway, picom …). Das Weichzeichnen
+*hinter* dem Fenster übernimmt der Compositor (z. B. KWin-Blur, Hyprland `blur`, picom `--blur`);
+unter GNOME nur mit Erweiterung. Ohne Compositor bleibt das Fenster einfach deckend.
+
+### Ports und Teil-Scans
+
+```bash
+netscan ports nas                          # alle Kategorien (TCP-Verbindungsaufbau, nur im eigenen Netz)
+netscan ports 192.168.1.20 -c web,remote   # nur diese Kategorien
+netscan ports drucker -p 80,443,9100-9102  # gezielt einzelne Ports
+netscan ports --list                       # Kategorien anzeigen
+netscan scan --range 192.168.1.100-150     # nur ein Bereich
+netscan scan --only-new                    # bekannte Geräte überspringen, nur neue suchen
+```
+
+Ein Teil-Scan (`--range`, `--only-new`) fügt nur hinzu: er markiert nichts als offline und landet nicht
+im Verlauf. Offene Ports werden beim Gerät gespeichert. Eigene Kategorien (auch in der Desktop-App
+bearbeitbar) stehen in `~/.config/netscan/ports.toml`; eine mit dem Namen einer eingebauten ersetzt sie:
+
+```toml
+[categories]
+kameras = "554, 8000, 8554"
+web = "80, 443, 8080"
 ```
 
 ### Suchen und beobachten
@@ -146,7 +208,7 @@ netscan ignore clear
 netscan net list                   # bekannte Netze
 netscan net rename Zuhause         # dem aktuellen Netz einen Namen geben
 
-netscan history                    # gespeicherte Scans
+netscan history                    # gespeicherte Scans (die letzten 10)
 netscan history show 2             # vorletzten Scan anzeigen
 netscan history compare            # Unterschiede zwischen den letzten beiden
 
@@ -154,6 +216,12 @@ netscan migrate                    # Daten der Python-Version anzeigen / überne
 ```
 
 Daten liegen in `~/.local/state/netscan/` (pro Netz eine Datei, erkannt an der MAC des Routers).
+Wie viele Scans pro Netz aufgehoben werden, stellst du in `config.toml` ein (1–200, Standard 10):
+
+```toml
+[history]
+keep = 30
+```
 
 **Alte Daten der Python-Version** (`known-….json`, `ignored-….json` im selben Ordner) werden beim ersten
 Scan eines Netzes automatisch übernommen, wenn genau eine alte Datei zum Subnetz passt; danach heißen
@@ -195,6 +263,7 @@ Für echte Scans brauchst du einen Linux-Rechner.
 common/          gemeinsame Typen: Probe-Protokoll, Netz-Typ, Netzinfos aus /proc und /sys
 netscan-probe/   ARP- und IPv6-Scan mit cap_net_raw (klein, keine Argumente, gibt Rechte sofort wieder ab)
 netscan/         alles andere, ohne Sonderrechte (Namen, Speicher, Filter, TUI in src/tui/)
+netscan-gui/     optionale Desktop-App: Vue-Oberfläche (src/), Tauri-Programm (src-tauri/, eigener Workspace)
 xtask/           Installer (cargo xtask install | uninstall | check)
 docker/          Testumgebung für Docker Desktop
 ```
@@ -205,6 +274,18 @@ docker/          Testumgebung für Docker Desktop
 cargo test --workspace --no-fail-fast   # alle Tests
 cargo clippy --all-targets
 cargo fmt
+```
+
+Desktop-App (eigener Cargo-Workspace, damit CLI und Docker kein WebKitGTK brauchen):
+
+```bash
+cd netscan-gui
+npm install
+npm run dev          # nur die Oberfläche im Browser, mit Demodaten (http://localhost:5173)
+npm test             # Vitest
+npm run build        # Typprüfung + dist/
+cd src-tauri && cargo run   # echtes Fenster; nutzt den Dev-Server (vorher npm run dev)
+cargo test && cargo clippy --all-targets
 ```
 
 In Debug-Builds (`cargo run`) kann der Probe-Pfad mit `NETSCAN_PROBE=/pfad/zu/netscan-probe` überschrieben

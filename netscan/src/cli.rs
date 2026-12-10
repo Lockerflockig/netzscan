@@ -1,6 +1,7 @@
 //! Kommandozeile (clap). Ohne Unterbefehl wird gescannt; später startet dort die TUI.
 
 use std::ffi::OsString;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -38,7 +39,7 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: NetCmd,
     },
-    /// Saved scans of the current network (last 3)
+    /// Saved scans of the current network (last 10, see [history] keep in config.toml)
     History {
         #[command(subcommand)]
         cmd: Option<HistoryCmd>,
@@ -48,6 +49,8 @@ pub enum Cmd {
         #[arg(value_name = "MAC|IP|ALIAS")]
         target: String,
     },
+    /// Check which TCP ports of a device are open, e.g. `netscan ports nas -c web,files`
+    Ports(PortsArgs),
     /// Import data of the old Python netscan (without NAME: list what is there)
     Migrate { name: Option<String> },
     /// Print shell completions
@@ -68,6 +71,12 @@ pub struct ScanArgs {
     /// Do not look up device names (faster)
     #[arg(long)]
     pub no_names: bool,
+    /// Only scan this address range, e.g. 192.168.1.10-192.168.1.50 or 192.168.1.10-50
+    #[arg(long, value_name = "FIRST-LAST", value_parser = parse_range)]
+    pub range: Option<(Ipv4Addr, Ipv4Addr)>,
+    /// Do not ask known devices again – only look for new ones
+    #[arg(long)]
+    pub only_new: bool,
     /// Sort the table
     #[arg(long, value_enum, default_value_t = SortKey::Ip)]
     pub sort: SortKey,
@@ -151,7 +160,7 @@ pub enum AliasCmd {
 }
 
 /// Optionen, die einen Wert erwarten (der Wert darf mit „-“ beginnen).
-const VALUE_OPTIONS: &[&str] = &["--csv", "--sort", "--count", "--format", "--timeout", "--interval"];
+const VALUE_OPTIONS: &[&str] = &["--csv", "--range", "--sort", "--count", "--format", "--timeout", "--interval"];
 
 /// Verneinte Filter wie `-vendor:apple` sähen für clap wie Optionen aus. Bei `scan`, `find`
 /// und `watch` wird deshalb aus jedem Wort `-xyz` (mehr als ein Buchstabe) `!xyz`;
@@ -199,6 +208,41 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
     };
     // checked_mul: riesige Werte wären sonst ein Absturz (Debug) bzw. still falsch (Release).
     n.checked_mul(factor).map(Duration::from_secs).ok_or_else(bad)
+}
+
+/// `192.168.1.10-192.168.1.50` oder kurz `192.168.1.10-50` → (erste, letzte Adresse).
+pub fn parse_range(s: &str) -> Result<(Ipv4Addr, Ipv4Addr), String> {
+    let bad = || format!("invalid range '{s}' (example: 192.168.1.10-50)");
+    let (a, b) = s.trim().split_once('-').ok_or_else(bad)?;
+    let first: Ipv4Addr = a.trim().parse().map_err(|_| bad())?;
+    let b = b.trim();
+    let last: Ipv4Addr = match b.parse::<u8>() {
+        Ok(n) => {
+            let o = first.octets();
+            Ipv4Addr::new(o[0], o[1], o[2], n)
+        }
+        Err(_) => b.parse().map_err(|_| bad())?,
+    };
+    if u32::from(first) > u32::from(last) {
+        return Err(format!("the range '{s}' starts after it ends"));
+    }
+    Ok((first, last))
+}
+
+#[derive(Debug, clap::Args)]
+pub struct PortsArgs {
+    /// Device on the current network: IP, MAC or own name
+    #[arg(value_name = "IP|MAC|ALIAS", required_unless_present = "list")]
+    pub target: Option<String>,
+    /// Port categories, e.g. web,remote (see --list); default: all
+    #[arg(short, long, value_delimiter = ',')]
+    pub category: Vec<String>,
+    /// Single ports and ranges, e.g. "22, 8000-8100"
+    #[arg(short, long)]
+    pub ports: Option<String>,
+    /// List the port categories (built-in and own ones from ports.toml)
+    #[arg(long)]
+    pub list: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -260,6 +304,16 @@ mod tests {
     #[test]
     fn cli_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn ranges() {
+        let ip = |n: u8| Ipv4Addr::new(192, 168, 1, n);
+        assert_eq!(parse_range("192.168.1.10-50").unwrap(), (ip(10), ip(50)));
+        assert_eq!(parse_range("192.168.1.10 - 192.168.1.50").unwrap(), (ip(10), ip(50)));
+        assert!(
+            parse_range("192.168.1.50-10").is_err() && parse_range("x-y").is_err() && parse_range("1.2.3.4").is_err()
+        );
     }
 
     #[test]

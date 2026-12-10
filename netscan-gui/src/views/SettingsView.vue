@@ -1,0 +1,259 @@
+<script setup lang="ts">
+// Einstellungen: Aussehen (Transparenz), Seitenleiste, eigene Port-Kategorien, Infos.
+import { computed, onMounted, ref } from 'vue'
+import Icon from '../components/Icon.vue'
+import { api, message } from '../api'
+import { formatPorts, parsePorts } from '../logic'
+import { app, attempt, loadCategories, settings, toast, type Transparency } from '../state'
+import type { Info } from '../types'
+
+const info = ref<Info | null>(null)
+onMounted(async () => {
+  info.value = (await attempt(() => api.info())) ?? null
+})
+
+const modes: { value: Transparency; title: string; text: string }[] = [
+  { value: 'off', title: 'Off', text: 'Solid window.' },
+  { value: 'background', title: 'Background only', text: 'The window background disappears, panels stay solid.' },
+  { value: 'glass', title: 'Glass panels', text: 'Panels become see-through; what is behind them is blurred.' },
+]
+
+// Eigene Port-Kategorien bearbeiten (eingebaute bleiben fest).
+interface Draft {
+  name: string
+  ports: string
+}
+const drafts = ref<Draft[]>([])
+function reset() {
+  drafts.value = app.categories.filter((c) => c.custom).map((c) => ({ name: c.name, ports: formatPorts(c.ports) }))
+}
+onMounted(async () => {
+  await loadCategories()
+  reset()
+})
+const builtin = computed(() => app.categories.filter((c) => !c.custom))
+function problem(d: Draft): string {
+  if (!/^[a-z0-9_-]{1,32}$/.test(d.name.trim().toLowerCase())) return 'name: a-z, 0-9, - and _ (max. 32)'
+  try {
+    parsePorts(d.ports)
+  } catch (e) {
+    return (e as Error).message
+  }
+  return ''
+}
+const invalid = computed(() => drafts.value.some((d) => problem(d)))
+async function save() {
+  try {
+    app.categories = await api.savePortCategories(drafts.value.map((d) => ({ name: d.name.trim().toLowerCase(), ports: d.ports })))
+    reset()
+    toast('Port categories saved.')
+  } catch (e) {
+    toast(message(e), 'error')
+  }
+}
+</script>
+
+<template>
+  <div class="view">
+    <header class="top panel">
+      <h1>Settings</h1>
+    </header>
+
+    <section class="panel block">
+      <h2>Appearance</h2>
+      <div class="modes" role="radiogroup" aria-label="Transparency">
+        <label v-for="m in modes" :key="m.value" class="mode" :class="{ on: settings.transparency === m.value }">
+          <input v-model="settings.transparency" type="radio" name="transparency" :value="m.value" class="sr-only" />
+          <span class="preview" :data-mode="m.value" aria-hidden="true"><i /><i /><i /></span>
+          <b>{{ m.title }}</b>
+          <span class="muted">{{ m.text }}</span>
+        </label>
+      </div>
+      <div v-if="settings.transparency !== 'off'" class="sliders">
+        <label class="slider">
+          <span>Window background <span class="mono faint">{{ settings.backgroundOpacity }} %</span></span>
+          <input v-model.number="settings.backgroundOpacity" type="range" min="0" max="90" step="5" />
+        </label>
+        <label v-if="settings.transparency === 'glass'" class="slider">
+          <span>Panels <span class="mono faint">{{ settings.panelOpacity }} %</span></span>
+          <input v-model.number="settings.panelOpacity" type="range" min="45" max="95" step="5" />
+        </label>
+        <p class="faint">
+          Needs a desktop with a compositor. Blur behind the window comes from the desktop (for example KWin with its blur
+          effect, Hyprland or picom); without it the panels are just see-through. Panels stop at 45 % so text stays readable.
+        </p>
+      </div>
+      <label class="check" style="margin-top: 8px">
+        <input v-model="settings.sidebarAutoHide" type="checkbox" />
+        Fold the sidebar automatically (it opens when the mouse comes near the left edge)
+      </label>
+    </section>
+
+    <section class="panel block">
+      <h2>Port categories</h2>
+      <p class="muted">Used by “Scan ports” in the right-click menu. Your own categories are shared with <span class="mono">netscan ports</span>; one with the name of a built-in category replaces it.</p>
+      <div class="table-box">
+        <table class="t">
+          <thead>
+            <tr><th scope="col" style="width: 24%">Category</th><th scope="col" style="width: 76%">Ports</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="c in builtin" :key="c.name">
+              <td>{{ c.name }}</td>
+              <td class="mono muted">{{ formatPorts(c.ports) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>Own categories</h3>
+      <div v-for="(d, i) in drafts" :key="i" class="own">
+        <input v-model="d.name" class="input" placeholder="cameras" aria-label="Category name" maxlength="32" />
+        <input v-model="d.ports" class="input mono" :class="{ invalid: d.ports && problem(d) }" placeholder="554, 8000-8010" aria-label="Ports" />
+        <button class="btn icon" :aria-label="`Remove ${d.name || 'category'}`" @click="drafts.splice(i, 1)"><Icon name="close" /></button>
+        <span v-if="(d.name || d.ports) && problem(d)" class="err">{{ problem(d) }}</span>
+      </div>
+      <div class="row">
+        <button class="btn" @click="drafts.push({ name: '', ports: '' })">Add category</button>
+        <button class="btn primary" :disabled="invalid" @click="save">Save</button>
+        <button class="btn ghost" @click="reset">Undo changes</button>
+      </div>
+    </section>
+
+    <section v-if="info" class="panel block">
+      <h2>About</h2>
+      <dl>
+        <dt>Version</dt>
+        <dd>{{ info.version }}</dd>
+        <dt>Scanner</dt>
+        <dd class="mono">{{ info.probePath }} <span :class="info.probeFound ? 'muted' : 'err'">{{ info.probeFound ? '(installed)' : '(missing – run: cargo xtask install)' }}</span></dd>
+        <dt>Settings file</dt>
+        <dd class="mono">{{ info.configPath ?? '–' }}</dd>
+        <dt>Port categories</dt>
+        <dd class="mono">{{ info.portsPath ?? '–' }}</dd>
+        <dt>Data</dt>
+        <dd class="mono">{{ info.stateDir ?? '–' }}</dd>
+        <dt>History</dt>
+        <dd>keeps {{ info.historyKeep }} scans per network <span class="faint">([history] keep in the settings file)</span></dd>
+      </dl>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  height: 100%;
+  overflow: auto;
+}
+.top {
+  padding: 14px 18px;
+}
+h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+.block {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+h2 {
+  margin: 0;
+  font-size: 15px;
+}
+h3 {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+p {
+  margin: 0;
+}
+.modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--gap);
+}
+.mode {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.mode.on {
+  border-color: var(--accent-text);
+  background: var(--select);
+}
+.mode:focus-within {
+  outline: 2px solid var(--accent-text);
+}
+/* Kleine Vorschau: Streifen = Hintergrund des Desktops, Kästen = Panels. */
+.preview {
+  display: flex;
+  gap: 4px;
+  height: 46px;
+  padding: 6px;
+  margin-bottom: 6px;
+  background: repeating-linear-gradient(135deg, #2e3b6b 0 8px, #4a3f78 8px 16px, #1d6b72 16px 24px);
+}
+.preview[data-mode='off'] {
+  background: #0f1115;
+}
+.preview i {
+  flex: 1;
+  background: #15181e;
+  border: 1px solid #2a2f3a;
+}
+.preview i:first-child {
+  flex: 0 0 18%;
+}
+.preview[data-mode='glass'] i {
+  background: rgba(21, 24, 30, 0.6);
+  backdrop-filter: blur(3px);
+}
+.sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 520px;
+}
+.slider {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.own {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr) 36px;
+  gap: 8px;
+  align-items: center;
+}
+.own .err {
+  grid-column: 1 / -1;
+}
+.err {
+  color: #f0a27a;
+}
+.row {
+  display: flex;
+  gap: 8px;
+}
+dl {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 0;
+}
+dt {
+  color: var(--muted);
+}
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+</style>

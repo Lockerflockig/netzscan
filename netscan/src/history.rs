@@ -1,4 +1,4 @@
-//! Verlauf: die letzten 3 Scans pro Netz speichern, auflisten und vergleichen.
+//! Verlauf: die letzten Scans pro Netz (Standard 10) speichern, auflisten und vergleichen.
 //!
 
 use std::collections::HashMap;
@@ -12,8 +12,14 @@ use serde::{Deserialize, Serialize};
 use crate::device::Device;
 use crate::store;
 
-/// So viele Scans werden pro Netz aufgehoben.
-pub const KEEP: usize = 3;
+/// So viele Scans werden pro Netz aufgehoben, wenn `config.toml` nichts anderes sagt
+/// (`[history] keep = 20`).
+pub const KEEP: usize = 10;
+
+/// Wie viele Scans aufgehoben werden: aus der Konfiguration, sonst [`KEEP`].
+pub fn keep() -> usize {
+    crate::config::load().ok().and_then(|c| c.history.keep).unwrap_or(KEEP)
+}
 
 /// Ein gespeicherter Scan: Kopfdaten + alle Geräte (auch die auf der Ignore-Liste).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -39,14 +45,14 @@ fn dir(network_id: &str) -> Result<PathBuf> {
     Ok(store::state_dir()?.join("history").join(network_id))
 }
 
-/// Speichert einen Scan und löscht alles außer den letzten [`KEEP`].
+/// Speichert einen Scan und löscht alles außer den letzten [`keep()`].
 pub fn save(snap: &Snapshot) -> Result<PathBuf> {
     let dir = dir(&snap.network_id)?;
     fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
     let path = dir.join(format!("scan-{stamp}.json"));
     store::write_atomic(&path, &serde_json::to_vec_pretty(snap)?)?;
-    for (old, _) in list(&snap.network_id)?.into_iter().skip(KEEP) {
+    for (old, _) in list(&snap.network_id)?.into_iter().skip(keep()) {
         fs::remove_file(&old).ok();
     }
     Ok(path)
@@ -76,7 +82,7 @@ pub fn list(network_id: &str) -> Result<Vec<(PathBuf, Snapshot)>> {
 }
 
 /// Ergebnis eines Vergleichs zweier Scans.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Diff {
     /// Im neuen Scan, aber nicht im alten.
     pub added: Vec<Device>,
@@ -87,7 +93,7 @@ pub struct Diff {
 }
 
 /// Ein Gerät, das seine IP-Adresse gewechselt hat.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Moved {
     pub before: Device,
     pub after: Device,

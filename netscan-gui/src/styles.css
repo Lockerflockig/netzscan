@@ -1,0 +1,382 @@
+/* netscan-gui – schlicht, dunkel, eckige Panels.
+   Transparenz: data-transparency auf <html> (off | background | glass) und die Variablen
+   --bg-alpha (Fensterhintergrund) und --panel-alpha (Panels, nur glass). */
+
+:root {
+  --bg-rgb: 15, 17, 21;
+  --panel-rgb: 21, 24, 30;
+  --raised-rgb: 28, 32, 41;
+  --bg-alpha: 1;
+  --panel-alpha: 1;
+  --bg: rgba(var(--bg-rgb), var(--bg-alpha));
+  --panel: rgba(var(--panel-rgb), var(--panel-alpha));
+  --raised: rgba(var(--raised-rgb), var(--panel-alpha));
+  --rail: rgba(12, 14, 18, var(--panel-alpha));
+  --line: #262b35;
+  --line-soft: #1f232b;
+  --text: #e7e9ee;
+  --text-2: #b4bac5;
+  --muted: #9ba3b0;
+  --faint: #7d8594;
+  --accent: #2370cd;
+  --accent-text: #6aabf1;
+  --select: #1c2433;
+  /* Änderungen: immer mit Zeichen (+ − ↔) und Text, nie nur Farbe. */
+  --added: #338ced;
+  --gone: #e76624;
+  --moved: #00a888;
+  --online: #00a888;
+  --gap: 8px;
+  --font: Inter, 'Segoe UI', Cantarell, 'Noto Sans', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', 'DejaVu Sans Mono', ui-monospace, monospace;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+}
+html {
+  background: var(--bg);
+}
+body {
+  background: transparent;
+  color: var(--text);
+  font: 13px/1.45 var(--font);
+  overflow: hidden;
+}
+
+/* Glas: Panels durchscheinend und verschwommen. Was hinter dem Fenster liegt, verwischt der
+   Compositor (KWin, Hyprland, picom …); innerhalb des Fensters macht es backdrop-filter. */
+[data-transparency='glass'] .panel,
+[data-transparency='glass'] .menu,
+[data-transparency='glass'] .popover {
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+[data-transparency='background'] .panel,
+[data-transparency='glass'] .panel {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+a {
+  color: var(--accent-text);
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+.mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.muted {
+  color: var(--muted);
+}
+.faint {
+  color: var(--faint);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Panels: eckig, eine Linie */
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+}
+
+/* Knöpfe */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--raised);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover {
+  border-color: #3a404c;
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 500;
+}
+.btn.primary:hover {
+  background: #2a7ad9;
+}
+.btn.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-2);
+}
+.btn.ghost:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.btn.icon {
+  width: 36px;
+  padding: 0;
+}
+.btn.small {
+  min-height: 30px;
+  padding: 0 10px;
+}
+:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
+}
+
+.input {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: rgba(var(--bg-rgb), 0.85);
+  color: var(--text);
+  outline: none;
+  min-width: 0;
+}
+.input:focus {
+  border-color: var(--accent-text);
+}
+.input.invalid {
+  border-color: var(--gone);
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.segmented button {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.segmented button[aria-pressed='true'] {
+  background: #262b35;
+  color: var(--text);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 18px;
+  background: #262b35;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.chip.new {
+  background: #172a42;
+  color: #cce3fd;
+}
+.glyph {
+  font-weight: 700;
+  display: inline-block;
+  min-width: 14px;
+  text-align: center;
+}
+.glyph.added {
+  color: var(--added);
+}
+.glyph.gone {
+  color: var(--gone);
+}
+.glyph.moved {
+  color: var(--moved);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--online);
+}
+.dot.off {
+  background: transparent;
+  border: 1.5px solid var(--faint);
+}
+
+/* Tabellen */
+.table-box {
+  overflow: auto;
+  min-width: 0;
+}
+table.t {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.t th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  font-weight: 500;
+  text-align: left;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.t th button {
+  all: unset;
+  cursor: pointer;
+}
+.t th button:focus-visible {
+  outline: 2px solid var(--accent-text);
+}
+.t td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: middle;
+}
+.t tbody tr {
+  cursor: default;
+}
+.t tbody tr:hover td {
+  background: rgba(255, 255, 255, 0.025);
+}
+.t tbody tr.selected td {
+  background: var(--select);
+}
+.t tbody tr.dim td {
+  color: var(--faint);
+}
+.t tbody tr:last-child td {
+  border-bottom: none;
+}
+.t tbody tr.live .dot {
+  background: var(--added);
+}
+
+/* Menüs und Popover */
+.menu,
+.popover {
+  position: fixed;
+  z-index: 50;
+  background: rgba(var(--panel-rgb), max(var(--panel-alpha), 0.92));
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.menu {
+  min-width: 220px;
+  padding: 4px 0;
+}
+.menu [role='menuitem'] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.menu [role='menuitem']:hover,
+.menu [role='menuitem']:focus {
+  background: #262b35;
+  outline: none;
+}
+.menu [role='menuitem'][aria-disabled='true'] {
+  color: var(--faint);
+  cursor: default;
+}
+.menu hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 4px 0;
+}
+.menu .hint {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.menu .head {
+  padding: 6px 12px 4px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.popover .title {
+  font-weight: 600;
+  margin: 4px 0 2px;
+}
+.popover .title:first-child {
+  margin-top: 0;
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  cursor: pointer;
+}
+label.check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--added);
+  margin: 0;
+}
+
+input[type='range'] {
+  accent-color: var(--added);
+  width: 100%;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #2c313c;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}

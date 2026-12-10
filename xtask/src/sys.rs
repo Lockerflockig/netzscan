@@ -257,9 +257,9 @@ pub fn is_netscan_root_file(p: &Path) -> bool {
     }
     let parent = p.parent().and_then(Path::file_name).and_then(|n| n.to_str()).unwrap_or_default();
     match p.file_name().and_then(|n| n.to_str()) {
-        Some("netscan") => parent == "bin",
+        Some("netscan" | "netscan-gui") => parent == "bin",
         Some("netscan-probe") => true,
-        Some("netscan.desktop") => parent == "applications",
+        Some("netscan.desktop" | "netscan-gui.desktop") => parent == "applications",
         _ => false,
     }
 }
@@ -366,6 +366,8 @@ mod tests {
             "/usr/local/libexec/netscan/netscan-probe",
             "/srv/tools/netscan-probe",
             "/usr/local/share/applications/netscan.desktop",
+            "/usr/local/bin/netscan-gui",
+            "/usr/local/share/applications/netscan-gui.desktop",
         ] {
             assert!(is_netscan_root_file(Path::new(ok)), "{ok}");
         }
@@ -376,6 +378,7 @@ mod tests {
             "/usr/local/bin/../../etc/netscan-probe",
             "/usr/bin/../sbin/netscan",
             "/usr/local/share/netscan.desktop",
+            "/usr/local/libexec/netscan-gui",
         ] {
             assert!(!is_netscan_root_file(Path::new(bad)), "{bad}");
         }

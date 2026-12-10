@@ -1,0 +1,34 @@
+# Optionale grafische Oberfläche für netscan (Tauri 2 + Vue).
+#
+# Bewusst ein eigener Workspace (siehe `exclude` im Haupt-Cargo.toml): so brauchen
+# `cargo build`/`cargo test` im Hauptprojekt und das Docker-Bild kein WebKitGTK.
+# Bauen und installieren: `cargo xtask install --gui` (siehe README).
+
+[package]
+name = "netscan-gui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+netscan = { path = "../../netscan" }
+common = { path = "../../common" }
+
+[features]
+# Für fertige Programme: Oberfläche aus dist/ einbetten statt vom Vite-Entwicklungsserver laden.
+# `cargo xtask install --gui` schaltet das ein; `npm run tauri dev` nicht.
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+strip = true
+lto = "thin"

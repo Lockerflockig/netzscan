@@ -1,12 +1,12 @@
 //! Ein kompletter Scan: Probe starten, Geräte zusammenbauen, Namen auflösen,
 //! Speicher und Verlauf aktualisieren.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::Ipv4Addr;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use common::netinfo::normalize_mac;
 use common::protocol::{Host4, ProbeEvent};
 
@@ -27,11 +27,23 @@ pub struct Options {
     pub update_store: bool,
     /// Den Scan im Verlauf ablegen (nur vollständige Scans werden gespeichert).
     pub history: bool,
+    /// Nur diesen Adressbereich scannen (erste, letzte Adresse; beide im aktuellen Netz).
+    pub range: Option<(Ipv4Addr, Ipv4Addr)>,
+    /// Bekannte Geräte nicht noch einmal abfragen – nur nach neuen suchen.
+    pub skip_known: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { all: false, names: true, update_store: true, history: true }
+        Options { all: false, names: true, update_store: true, history: true, range: None, skip_known: false }
+    }
+}
+
+impl Options {
+    /// Ein Teil-Scan (Bereich oder nur neue Geräte) sagt nichts über fehlende Geräte aus:
+    /// er markiert nichts als offline und landet nicht im Verlauf.
+    pub fn partial(&self) -> bool {
+        self.range.is_some() || self.skip_known
     }
 }
 
@@ -53,29 +65,58 @@ pub struct Outcome {
     pub duration: Duration,
     /// Meldung der Übernahme alter Python-Daten (nur beim ersten Mal).
     pub migrated: Option<String>,
+    /// Teil-Scan (siehe [`Options::partial`]).
+    pub partial: bool,
 }
 
 /// Scannt das aktuelle Netz. `progress` kann mit `ControlFlow::Break` den Probe vorzeitig beenden.
 pub fn run(opts: &Options, mut progress: impl FnMut(Progress) -> ControlFlow<()>) -> Result<Outcome> {
     let started = Instant::now();
-    // Ignorierte Adressen vorab ermitteln, falls der Skip-Modus an ist.
-    let mut exclude: Vec<Ipv4Addr> = Vec::new();
-    if !opts.all
-        && let Ok((id, _)) = store::current_id()
-        && store::exists(&id)
-    {
-        let s = store::open(&id)?;
-        if s.data.skip {
-            exclude = s.data.devices.values().filter(|r| r.ignored).filter_map(|r| r.ip).collect();
-        }
-    }
-    let res = probe::run(&exclude, |ev| progress(Progress::Probe(ev)))?;
+    let exclude = exclusions(opts)?;
+    let list: Vec<Ipv4Addr> = exclude.iter().copied().collect();
+    let res = probe::run(&list, |ev| progress(Progress::Probe(ev)))?;
     let wanted: Vec<Ipv4Addr> = if opts.names { res.hosts.iter().map(|h| h.ip).collect() } else { Vec::new() };
     if !wanted.is_empty() {
         let _ = progress(Progress::Names(wanted.len()));
     }
     let names = names::resolve(&wanted, res.info.ip, names::TIMEOUT);
     finish(res, &names, opts, started)
+}
+
+/// Adressen, die der Probe auslassen soll: Ignorierte (im Skip-Modus), bei `skip_known` alle
+/// bekannten Geräte, bei `range` alles außerhalb des Bereichs.
+fn exclusions(opts: &Options) -> Result<BTreeSet<Ipv4Addr>> {
+    let mut exclude = BTreeSet::new();
+    let current = store::current_id();
+    if let Ok((id, _)) = &current
+        && store::exists(id)
+    {
+        let s = store::open(id)?;
+        for r in s.data.devices.values() {
+            let skip_ignored = !opts.all && s.data.skip && r.ignored;
+            if let Some(ip) = r.ip
+                && (skip_ignored || opts.skip_known)
+            {
+                exclude.insert(ip);
+            }
+        }
+    }
+    if let Some((first, last)) = opts.range {
+        let (_, cur) = current?;
+        exclude.extend(outside_range(&cur.net, first, last)?);
+    }
+    Ok(exclude)
+}
+
+/// Alle Adressen von `net`, die nicht zwischen `first` und `last` liegen.
+pub fn outside_range(net: &common::Net4, first: Ipv4Addr, last: Ipv4Addr) -> Result<Vec<Ipv4Addr>> {
+    if !net.contains(first) || !net.contains(last) {
+        bail!("the range {first} – {last} is not inside the current network {net}");
+    }
+    if u32::from(first) > u32::from(last) {
+        bail!("the range starts after it ends: {first} – {last}");
+    }
+    Ok(net.hosts().filter(|ip| !(first..=last).contains(ip)).collect())
 }
 
 /// Geräteliste aus dem Probe-Ergebnis (ohne Speicher): IPv4-Geräte, eigener Rechner, IPv6 per MAC zugeordnet.
@@ -178,7 +219,8 @@ fn finish(
         d.first_seen = rec.first_seen.clone();
     }
     devices.sort_by_key(Device::sort_key);
-    let offline = offline_devices(&st.data.devices, &seen);
+    let partial = opts.partial();
+    let offline = if partial { Vec::new() } else { offline_devices(&st.data.devices, &seen) };
 
     st.data.net = res.info.net.to_string();
     st.data.gateway = res.info.gateway;
@@ -186,7 +228,11 @@ fn finish(
         st.data.gateway_mac = res.gateway_mac.clone();
     }
     if opts.update_store {
-        st.data.last_scan = stamp;
+        // Ein Teil-Scan sagt nichts über die übrigen Geräte: „zuletzt gescannt“ bleibt, damit die
+        // nicht abgefragten Geräte nicht als offline gelten.
+        if !partial {
+            st.data.last_scan = stamp;
+        }
         st.save()?;
         // Alte Python-Dateien erst als übernommen markieren, wenn der neue Speicher sicher steht.
         if let Some(set) = migration.as_ref().and_then(|m| m.imported.as_ref()) {
@@ -208,10 +254,18 @@ fn finish(
         devices,
     };
     drop(st);
-    if opts.history && res.complete {
+    if opts.history && res.complete && !partial {
         history::save(&snapshot)?;
     }
-    Ok(Outcome { snapshot, first_scan, offline, complete: res.complete, duration: started.elapsed(), migrated })
+    Ok(Outcome {
+        snapshot,
+        first_scan,
+        offline,
+        complete: res.complete,
+        duration: started.elapsed(),
+        migrated,
+        partial,
+    })
 }
 
 /// Gespeicherte Geräte des aktuellen Netzes (ohne Sperre zu halten, ohne etwas anzulegen)
@@ -280,4 +334,28 @@ pub fn offline_devices(records: &BTreeMap<String, Record>, seen: &HashSet<String
 
 pub fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_exclude_everything_else() {
+        let net: common::Net4 = "192.168.1.0/24".parse().unwrap();
+        let ip = |n: u8| Ipv4Addr::new(192, 168, 1, n);
+        let out = outside_range(&net, ip(10), ip(20)).unwrap();
+        assert_eq!(out.len(), 254 - 11);
+        assert!(!out.contains(&ip(10)) && !out.contains(&ip(15)) && !out.contains(&ip(20)));
+        assert!(out.contains(&ip(9)) && out.contains(&ip(21)) && out.contains(&ip(254)));
+        assert!(outside_range(&net, ip(20), ip(10)).is_err(), "verdreht");
+        assert!(outside_range(&net, ip(1), Ipv4Addr::new(10, 0, 0, 1)).is_err(), "außerhalb des Netzes");
+    }
+
+    #[test]
+    fn partial_scans() {
+        assert!(!Options::default().partial());
+        assert!(Options { skip_known: true, ..Default::default() }.partial());
+        assert!(Options { range: Some((Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST)), ..Default::default() }.partial());
+    }
 }

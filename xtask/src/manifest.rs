@@ -17,6 +17,11 @@ pub struct Manifest {
     pub probe: PathBuf,
     #[serde(default)]
     pub desktop: Option<PathBuf>,
+    /// Die Desktop-App (`cargo xtask install --gui`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gui_bin: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gui_desktop: Option<PathBuf>,
     /// Dateien, die root gehören (Entfernen per sudo/doas).
     #[serde(default)]
     pub root_files: Vec<PathBuf>,

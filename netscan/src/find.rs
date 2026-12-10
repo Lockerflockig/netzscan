@@ -47,7 +47,13 @@ fn search_once(f: &Filter, args: &FindArgs, limit: Option<usize>) -> Result<(Vec
     let mut gateway = None;
     // MACs in der Reihenfolge der Antworten: „erster Treffer“ = Gerät, das zuerst geantwortet hat.
     let mut answered: Vec<String> = Vec::new();
-    let opts = scan::Options { all: !args.respect_ignore, names: f.needs_names(), update_store: false, history: false };
+    let opts = scan::Options {
+        all: !args.respect_ignore,
+        names: f.needs_names(),
+        update_store: false,
+        history: false,
+        ..Default::default()
+    };
     let out = run_scan_with(&opts, |p| {
         match p {
             Progress::Probe(ProbeEvent::Net(info)) => gateway = info.gateway,

@@ -63,6 +63,12 @@ pub struct Record {
     pub alias: Option<String>,
     #[serde(default)]
     pub ignored: bool,
+    /// Offene TCP-Ports aus `netscan ports` bzw. der GUI (nur die zuletzt geprüften).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_ports: Vec<u16>,
+    /// Wann zuletzt Ports geprüft wurden (`2026-12-08 14:03`), sonst leer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ports_checked: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -49,7 +49,13 @@ pub fn run_scan_with(
 
 pub fn scan(args: &ScanArgs) -> Result<()> {
     let f = find::load_filter(&args.filter)?;
-    let opts = scan::Options { all: args.all, names: !args.no_names, ..Default::default() };
+    let opts = scan::Options {
+        all: args.all,
+        names: !args.no_names,
+        range: args.range,
+        skip_known: args.only_new,
+        ..Default::default()
+    };
     let out = run_scan_with(&opts, |_| ControlFlow::Continue(()))?;
     let mode = if args.all || f.wants_ignored() { Ignored::Mark } else { Ignored::Hide };
     let mut snap = out.snapshot.clone();
@@ -151,7 +157,8 @@ fn current_store() -> Result<store::Locked> {
 }
 
 /// Sucht einen Eintrag per MAC, IP oder Alias und gibt seinen Schlüssel zurück.
-fn find_key(st: &store::NetworkStore, target: &str) -> Option<String> {
+/// Schlüssel eines bekannten Geräts aus MAC, IP oder eigenem Namen (Alias).
+pub fn find_key(st: &store::NetworkStore, target: &str) -> Option<String> {
     if let Some(mac) = normalize_mac(target) {
         return Some(mac);
     }

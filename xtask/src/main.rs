@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! cargo xtask install      bauen + installieren (fragt nach dem Ordner; root-Schritte per sudo/doas)
+//! cargo xtask install --gui  zusätzlich die Desktop-App netscan-gui (npm + WebKitGTK 4.1)
 //! cargo xtask uninstall    alles entfernen, was install angelegt hat
 //! cargo xtask check        Installation prüfen, ohne etwas zu ändern
 //! ```

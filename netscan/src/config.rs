@@ -7,6 +7,11 @@
 //! ```
 //!
 //! Gespeicherte Filter ruft man mit `@name` auf: `netscan find @pis`.
+//!
+//! ```toml
+//! [history]
+//! keep = 20   # so viele Scans pro Netz aufheben (Standard 10, höchstens 200)
+//! ```
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -21,6 +26,21 @@ use crate::filter::UsageError;
 pub struct Config {
     #[serde(default)]
     pub filters: BTreeMap<String, String>,
+    #[serde(default)]
+    pub history: History,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct History {
+    /// So viele Scans pro Netz aufheben.
+    #[serde(default, deserialize_with = "keep_range")]
+    pub keep: Option<usize>,
+}
+
+fn keep_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
+    let n = usize::deserialize(d)?;
+    if (1..=200).contains(&n) { Ok(Some(n)) } else { Err(serde::de::Error::custom("keep must be between 1 and 200")) }
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -73,5 +93,8 @@ mod tests {
         assert_eq!(out, ["vendor:raspberry", "-is:offline"]);
         assert!(expand(&["@nix".into()], &cfg).unwrap_err().0.contains("pis"));
         assert!(toml::from_str::<Config>("[unbekannt]\nx = 1\n").is_err());
+        assert_eq!(toml::from_str::<Config>("[history]\nkeep = 25\n").unwrap().history.keep, Some(25));
+        assert!(toml::from_str::<Config>("[history]\nkeep = 0\n").is_err());
+        assert_eq!(cfg.history.keep, None);
     }
 }

@@ -20,6 +20,9 @@ pub struct Args {
     /// Terminal for the menu entry, e.g. "foot" or "kitty {}" ({} = netscan); empty = launcher decides
     #[arg(long)]
     pub terminal: Option<String>,
+    /// Also build and install the desktop app netscan-gui (needs npm and WebKitGTK 4.1)
+    #[arg(long)]
+    pub gui: bool,
     /// Only show what would be done
     #[arg(long)]
     pub dry_run: bool,
@@ -36,6 +39,8 @@ struct Layout {
     probe_dir: PathBuf,
     probe: PathBuf,
     desktop: PathBuf,
+    gui_bin: PathBuf,
+    gui_desktop: PathBuf,
 }
 
 const MENU: &str = "\
@@ -85,6 +90,8 @@ fn layout(ctx: &Ctx, prefix: PathBuf, probe_dir: Option<PathBuf>) -> Layout {
     };
     Layout {
         bin: prefix.join("bin/netscan"),
+        gui_bin: prefix.join("bin/netscan-gui"),
+        gui_desktop: desktop.with_file_name("netscan-gui.desktop"),
         probe: probe_dir.join("netscan-probe"),
         probe_dir,
         desktop,
@@ -101,6 +108,128 @@ fn desktop_entry(bin: &Path, terminal: &str) -> String {
         t => (format!("{t} -e {path}"), "false"),
     };
     include_str!("../templates/netscan.desktop").replace("{exec}", &exec).replace("{terminal}", term)
+}
+
+fn gui_desktop_entry(bin: &Path) -> String {
+    include_str!("../templates/netscan-gui.desktop").replace("{exec}", &sys::desktop_quote(&bin.to_string_lossy()))
+}
+
+/// Paket mit den WebKitGTK-Headern, je nach Distribution.
+fn webkit_package() -> &'static str {
+    let (id, like) = sys::distro();
+    let is = |name: &str| id == name || like.split_whitespace().any(|l| l == name);
+    if is("void") {
+        "webkit2gtk-devel (xbps-install webkit2gtk-devel)"
+    } else if is("arch") {
+        "webkit2gtk-4.1 (pacman -S webkit2gtk-4.1)"
+    } else if is("debian") || is("ubuntu") {
+        "libwebkit2gtk-4.1-dev (apt install libwebkit2gtk-4.1-dev)"
+    } else if is("fedora") {
+        "webkit2gtk4.1-devel (dnf install webkit2gtk4.1-devel)"
+    } else {
+        "the WebKitGTK 4.1 development package of your distribution"
+    }
+}
+
+/// Kann die GUI gebaut werden? npm und WebKitGTK 4.1 (über pkg-config).
+fn gui_requirements() -> Result<()> {
+    let mut missing = Vec::new();
+    if sys::find_tool("npm").is_none() {
+        missing.push("npm (Node.js 20 or newer)".to_string());
+    }
+    match sys::find_tool("pkg-config") {
+        None => missing.push("pkg-config".to_string()),
+        Some(pc) => {
+            let found = Command::new(pc).args(["--exists", "webkit2gtk-4.1"]).status().is_ok_and(|s| s.success());
+            if !found {
+                missing.push(format!("WebKitGTK 4.1: {}", webkit_package()));
+            }
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        bail!("the desktop app needs:\n  {}\n  (or install without --gui)", missing.join("\n  "))
+    }
+}
+
+/// Führt einen Befehl als normaler Benutzer im Ordner `dir` aus (zeigt ihn vorher an).
+fn run_user(ctx: &Ctx, dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Result<()> {
+    let shown: Vec<String> = env
+        .iter()
+        .map(|(k, v)| format!("{k}={}", sys::sh_quote(v)))
+        .chain(args.iter().map(|a| sys::sh_quote(a)))
+        .collect();
+    let rel = dir.strip_prefix(&ctx.root).unwrap_or(dir);
+    println!(
+        "  {}$ {}",
+        if rel.as_os_str().is_empty() { String::new() } else { format!("{} ", rel.display()) },
+        shown.join(" ")
+    );
+    if ctx.dry_run {
+        return Ok(());
+    }
+    let ok = Command::new(args[0])
+        .args(&args[1..])
+        .envs(env.iter().copied())
+        .current_dir(dir)
+        .status()
+        .with_context(|| format!("cannot run {}", args[0]))?
+        .success();
+    if !ok {
+        bail!("command failed: {}", shown.join(" "));
+    }
+    Ok(())
+}
+
+/// Kopiert ein Programm nach `dst` – als Benutzer oder per sudo/doas als root.
+fn install_program(ctx: &Ctx, m: &mut Manifest, user: bool, src: &Path, dst: &Path) -> Result<()> {
+    let (src_s, dst_s) = (src.to_string_lossy(), dst.to_string_lossy());
+    if user {
+        if ctx.dry_run {
+            println!("  (dry run) copy {src_s} → {dst_s}");
+        } else {
+            let data = fs::read(src).with_context(|| format!("cannot read {src_s}"))?;
+            ctx.write_user_file(dst, &data, 0o755)?;
+        }
+        m.add_user_file(dst.to_path_buf());
+    } else {
+        ctx.run_root(&["install", "-D", "-m", "0755", "-o", "root", "-g", "root", &src_s, &dst_s])?;
+        m.add_root_file(dst.to_path_buf());
+    }
+    Ok(())
+}
+
+/// Schreibt einen Menüeintrag – als Benutzer oder per sudo/doas als root.
+fn install_desktop(ctx: &Ctx, m: &mut Manifest, user: bool, dst: &Path, entry: &str) -> Result<()> {
+    if user {
+        ctx.write_user_file(dst, entry.as_bytes(), 0o644)?;
+        m.add_user_file(dst.to_path_buf());
+        return Ok(());
+    }
+    let dst_s = dst.to_string_lossy().to_string();
+    let name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let root_install =
+        |src: &str| ctx.run_root(&["install", "-D", "-m", "0644", "-o", "root", "-g", "root", src, &dst_s]);
+    if ctx.dry_run {
+        root_install(&format!("<private temp folder>/{name}"))?;
+    } else {
+        // Zwischendatei in einem eigenen 0700-Ordner, neu angelegt (create_new): niemand sonst
+        // kann sie vorher anlegen oder vor dem `sudo install` austauschen.
+        let dir = sys::private_temp_dir()?;
+        let tmp = dir.join(&name);
+        let res = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, entry.as_bytes()))
+            .with_context(|| format!("cannot write {}", tmp.display()))
+            .and_then(|()| root_install(&tmp.to_string_lossy()));
+        fs::remove_dir_all(&dir).ok();
+        res?;
+    }
+    m.add_root_file(dst.to_path_buf());
+    Ok(())
 }
 
 /// Reste der Python-Version (netscan-void-install.sh).
@@ -144,6 +273,12 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
     let previous = Manifest::load(ctx);
     let prefix = choose_prefix(ctx, args, previous.as_ref())?;
     let lay = layout(ctx, prefix, args.probe_dir.clone());
+    let gui = args.gui
+        || previous.as_ref().is_some_and(|m| m.gui_bin.is_some())
+            && ctx.confirm("The desktop app netscan-gui is installed – build and update it too?", true);
+    if gui {
+        gui_requirements()?;
+    }
     if let Err(why) = sys::check_root_dir(&lay.probe_dir) {
         bail!(
             "{} is not safe for netscan-probe: {why}.\n  Choose another folder with --probe-dir (it and all parent folders must belong to root).",
@@ -168,6 +303,10 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
     println!("  netscan          → {}{}", lay.bin.display(), if lay.user_prefix { "" } else { "  (root)" });
     println!("  netscan-probe    → {}  (root:{GROUP} 0750, cap_net_raw)", lay.probe.display());
     println!("  menu entry       → {}", lay.desktop.display());
+    if gui {
+        println!("  netscan-gui      → {}{}", lay.gui_bin.display(), if lay.user_prefix { "" } else { "  (root)" });
+        println!("  its menu entry   → {}", lay.gui_desktop.display());
+    }
     println!("  group            → {GROUP}, with member {}", ctx.user);
     println!("  root commands via {elevate}\n");
     if !ctx.confirm("Continue?", true) {
@@ -196,6 +335,22 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
         }
     }
     let built = ctx.root.join("target/release");
+    // Die GUI ist ein eigener Cargo-Workspace (braucht WebKitGTK); die Oberfläche wird vorher
+    // mit npm gebaut und in das Programm eingebettet.
+    let gui_dir = ctx.root.join("netscan-gui");
+    let gui_built = gui_dir.join("src-tauri/target/release/netscan-gui");
+    if gui {
+        println!("  desktop app:");
+        let lock = if gui_dir.join("node_modules").is_dir() { "install" } else { "ci" };
+        run_user(ctx, &gui_dir, &[], &["npm", lock, "--no-audit", "--no-fund"])?;
+        run_user(ctx, &gui_dir, &[], &["npm", "run", "build"])?;
+        run_user(
+            ctx,
+            &gui_dir.join("src-tauri"),
+            &[("NETSCAN_PROBE_PATH", &probe_str)],
+            &[&cargo, "build", "--release", "--features", "custom-protocol"],
+        )?;
+    }
 
     let mut m = previous.clone().unwrap_or_default();
     m.version = 1;
@@ -238,12 +393,19 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
 
     // Ordner gewechselt? Dann die alte Installation anbieten zu entfernen.
     if let Some(prev) = &previous {
-        let stale: Vec<PathBuf> = [Some(&prev.bin), Some(&prev.probe), prev.desktop.as_ref()]
-            .into_iter()
-            .flatten()
-            .filter(|p| **p != lay.bin && **p != lay.probe && **p != lay.desktop && p.exists())
-            .cloned()
-            .collect();
+        let keep = [&lay.bin, &lay.probe, &lay.desktop, &lay.gui_bin, &lay.gui_desktop];
+        let stale: Vec<PathBuf> = [
+            Some(&prev.bin),
+            Some(&prev.probe),
+            prev.desktop.as_ref(),
+            prev.gui_bin.as_ref(),
+            prev.gui_desktop.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|p| !keep.contains(p) && p.exists())
+        .cloned()
+        .collect();
         if !stale.is_empty() {
             println!("\nPrevious installation in {}:", prev.prefix.display());
             for p in &stale {
@@ -272,19 +434,11 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
 
     // 4. Programme
     println!("\n[4/6] Programs …");
-    let bin_s = lay.bin.to_string_lossy().to_string();
     let src_bin = built.join("netscan").to_string_lossy().to_string();
-    if lay.user_prefix {
-        if ctx.dry_run {
-            println!("  (dry run) copy {src_bin} → {bin_s}");
-        } else {
-            let data = fs::read(&src_bin).with_context(|| format!("cannot read {src_bin}"))?;
-            ctx.write_user_file(&lay.bin, &data, 0o755)?;
-        }
-        m.add_user_file(lay.bin.clone());
-    } else {
-        ctx.run_root(&["install", "-D", "-m", "0755", "-o", "root", "-g", "root", &src_bin, &bin_s])?;
-        m.add_root_file(lay.bin.clone());
+    install_program(ctx, &mut m, lay.user_prefix, Path::new(&src_bin), &lay.bin)?;
+    if gui {
+        install_program(ctx, &mut m, lay.user_prefix, &gui_built, &lay.gui_bin)?;
+        m.gui_bin = Some(lay.gui_bin.clone());
     }
     if !lay.probe_dir.exists() {
         // Elternordner zuerst merken, damit uninstall sie (wenn leer) in umgekehrter Reihenfolge entfernt.
@@ -315,34 +469,12 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
 
     // 5. Startmenü
     println!("\n[5/6] Menu entry …");
-    let entry = desktop_entry(&lay.bin, &terminal);
-    if lay.user_prefix {
-        ctx.write_user_file(&lay.desktop, entry.as_bytes(), 0o644)?;
-        m.add_user_file(lay.desktop.clone());
-    } else {
-        let desk_s = lay.desktop.to_string_lossy().to_string();
-        let root_install =
-            |src: &str| ctx.run_root(&["install", "-D", "-m", "0644", "-o", "root", "-g", "root", src, &desk_s]);
-        if ctx.dry_run {
-            root_install("<private temp folder>/netscan.desktop")?;
-        } else {
-            // Zwischendatei in einem eigenen 0700-Ordner, neu angelegt (create_new): niemand sonst
-            // kann sie vorher anlegen oder vor dem `sudo install` austauschen.
-            let dir = sys::private_temp_dir()?;
-            let tmp = dir.join("netscan.desktop");
-            let res = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-                .and_then(|mut f| std::io::Write::write_all(&mut f, entry.as_bytes()))
-                .with_context(|| format!("cannot write {}", tmp.display()))
-                .and_then(|()| root_install(&tmp.to_string_lossy()));
-            fs::remove_dir_all(&dir).ok();
-            res?;
-        }
-        m.add_root_file(lay.desktop.clone());
-    }
+    install_desktop(ctx, &mut m, lay.user_prefix, &lay.desktop, &desktop_entry(&lay.bin, &terminal))?;
     m.desktop = Some(lay.desktop.clone());
+    if gui {
+        install_desktop(ctx, &mut m, lay.user_prefix, &lay.gui_desktop, &gui_desktop_entry(&lay.gui_bin))?;
+        m.gui_desktop = Some(lay.gui_desktop.clone());
+    }
 
     // 6. Shell-Vervollständigung (nur für diesen Benutzer): bash immer, fish und zsh wenn vorhanden.
     println!("\n[6/6] Shell completion …");
@@ -384,7 +516,10 @@ pub fn install(ctx: &Ctx, args: &Args) -> Result<bool> {
             "Important: log out and in again so that the group '{GROUP}' becomes active (or for this shell: newgrp {GROUP})."
         );
     }
-    println!("Start with: netscan     Check: cargo xtask check");
+    println!(
+        "Start with: netscan{}     Check: cargo xtask check",
+        if gui { "  (or the desktop app: netscan-gui)" } else { "" }
+    );
     Ok(true)
 }
 
@@ -472,5 +607,11 @@ mod tests {
         assert!(e.contains("Exec=foot -e /usr/local/bin/netscan\n") && e.contains("Terminal=false\n"));
         let e = desktop_entry(Path::new("/opt/my tools/bin/netscan"), "kitty {}");
         assert!(e.contains("Exec=kitty \"/opt/my tools/bin/netscan\"\n"), "{e}");
+    }
+
+    #[test]
+    fn gui_desktop_entry_has_no_terminal() {
+        let e = gui_desktop_entry(Path::new("/opt/my tools/bin/netscan-gui"));
+        assert!(e.contains("Exec=\"/opt/my tools/bin/netscan-gui\"\n") && e.contains("Terminal=false\n"), "{e}");
     }
 }

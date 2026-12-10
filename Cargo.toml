@@ -1,5 +1,7 @@
 [workspace]
 members = ["common", "netscan", "netscan-probe", "xtask"]
+# Die GUI ist ein eigener Workspace (braucht WebKitGTK), siehe netscan-gui/src-tauri/Cargo.toml.
+exclude = ["netscan-gui"]
 resolver = "3"
 
 [workspace.package]

@@ -76,9 +76,13 @@ netscan/
 │            filter.rs  export.rs  wol.rs  sanitize.rs
 │            names/ mod.rs  dns.rs  mdns.rs  netbios.rs
 │            tui/   mod.rs  table.rs  detail.rs  input.rs
+│            lib.rs  ports.rs      # Bibliothek, auch für die Desktop-App
+├── netscan-gui/               # optional: Desktop-App (eigener Cargo-Workspace)
+│   ├── src/                   # Vue 3 + TypeScript (Ansichten, Kontextmenü, Demodaten)
+│   └── src-tauri/src/         # main.rs  commands.rs  dto.rs
 └── xtask/
     ├── src/main.rs            # install, uninstall, check
-    └── templates/netscan.desktop
+    └── templates/netscan.desktop  netscan-gui.desktop
 ```
 
 ## 5. Kommandozeile
@@ -95,6 +99,8 @@ netscan net list | rename NAME            Netze verwalten (Anzeigename)
 netscan history list | show N | compare [A B]
 netscan wol IP|MAC|ALIAS
 netscan migrate [NAME]                    Daten der Python-Version übernehmen
+netscan ports IP|MAC|ALIAS [-c KAT,…] [-p PORTS] | --list   offene TCP-Ports (nur eigenes Netz)
+netscan scan --range ERSTE-LETZTE | --only-new             Teil-Scan (kein offline, kein Verlauf)
 netscan completions bash|zsh|fish
 ```
 
@@ -127,7 +133,7 @@ Exit-Codes: 0 = OK bzw. gefunden, 1 = nicht gefunden bzw. Fehler, 2 = falsche Be
 | 2 | Probe: Netlink (Route, Adresse, Gateway-MAC), ARP-Scan IPv4, JSON-Zeilen | Claude |
 | 3 | Tabelle (nicht-TUI), Hersteller-Suche, Speicherung, „NEU“, Ignore-Liste | **Nutzer: vendor.rs**, Rest Claude |
 | 4 | Namen: DNS, mDNS, NetBIOS; Steuerzeichen filtern | Claude |
-| 5 | Verlauf (3 Scans pro Netz), `history compare` | **Nutzer: compare()**, Rest Claude |
+| 5 | Verlauf (10 Scans pro Netz, `[history] keep`), `history compare` | **Nutzer: compare()**, Rest Claude |
 | 6 | IPv6: Multicast-Echo mit vollem Zeitfenster, NDP mit Zustandsfilter | Claude |
 | 7 | TUI: feste Kopfzeile, Scrollen, Sortieren, Detailansicht, Tasten für ignore/alias | Claude |
 | 8 | Filter, `find` (inkl. `--first/--wait`), `watch` | Claude (Filter-Parser evtl. Nutzer) |
@@ -148,15 +154,20 @@ Abweichungen vom ursprünglichen Plan:
 - `find` ist rein lesend (speichert weder Geräte noch Verlauf); `watch` speichert Geräte, aber keinen Verlauf.
 - In der TUI wirken `i`/`a` erst, wenn der Scan fertig ist (sonst überschneiden sie sich mit dem Speichern).
 
+**Nachtrag (2026-12-10):** Port-Check per TCP (`netscan ports`, Kategorien, eigene in `ports.toml`),
+Teil-Scans (`--range`, `--only-new`), Verlauf auf 10 Scans (einstellbar) und die optionale Desktop-App
+(Abschnitt 15).
+
 Später, optional: Benachrichtigung bei neuem Gerät (nur solange netscan im Vordergrund läuft),
-Port-Check per TCP für ein ausgewähltes Gerät, `--update-oui`.
+`--update-oui`.
 
 ## 8. Datenhaltung
 
 ```
-~/.config/netscan/config.toml                    Einstellungen, gespeicherte Filter
+~/.config/netscan/config.toml                    Einstellungen, gespeicherte Filter, [history] keep
+~/.config/netscan/ports.toml                     eigene Port-Kategorien (CLI und Desktop-App)
 ~/.local/state/netscan/networks/<netz-id>.json   Geräte, Ignore-Liste, Aliase, Skip-Modus
-~/.local/state/netscan/history/<netz-id>/scan-<zeit>.json   letzte 3 Scans
+~/.local/state/netscan/history/<netz-id>/scan-<zeit>.json   letzte 10 Scans ([history] keep)
 ~/.local/state/netscan/install.json              vom Installer: alle installierten Dateien
 ```
 
@@ -201,6 +212,10 @@ Auswahl [1]:
 8. Alte Python-Version erkennen und nach Rückfrage entfernen
    (`/usr/local/bin/netscan`, `/usr/local/sbin/netscan-raw`, `/etc/sudoers.d/netscan`).
 9. Alle angelegten Dateien in `install.json` festhalten.
+10. Mit `--gui` (oder wenn die App schon installiert ist, nach Rückfrage): `npm` und WebKitGTK 4.1
+    (`pkg-config`) prüfen, `npm ci && npm run build`, dann in `netscan-gui/src-tauri`
+    `cargo build --release --features custom-protocol` mit demselben Probe-Pfad; `netscan-gui` nach
+    `<prefix>/bin/` und `netscan-gui.desktop` (`Terminal=false`) neben `netscan.desktop`.
 
 Jeder Befehl mit root-Rechten wird vorher angezeigt und per `sudo` ausgeführt.
 Mit `--dry-run` wird nur angezeigt. Der Installer ist gefahrlos wiederholbar.
@@ -252,3 +267,23 @@ Fertig, wenn `cargo test -p netscan vendor` bzw. `… history` grün ist. **Stan
 ## 14. Offen
 
 - Filter-Parser (`filter.rs`) als dritte eigene Aufgabe? (optional, ⭐⭐)
+
+## 15. Desktop-App (`netscan-gui`, optional)
+
+- **Tauri 2 + Vue 3 + TypeScript**, eigener Cargo-Workspace (`exclude` im Haupt-Workspace): CLI,
+  Docker und CI brauchen weder Node noch WebKitGTK.
+- Die App nutzt `netscan` als **Bibliothek** (`netscan/src/lib.rs`) – gleiche Speicherung, gleiche
+  Dateisperren, gleicher Probe (`cap_net_raw` nur dort). Kein eigenes Datenformat.
+- Befehle (`src-tauri/src/commands.rs`): Übersicht, Geräte, Filter, Scan mit Fortschritt über einen
+  Kanal und Abbruch, Verlauf, Vergleich zweier Scans, Alias, Ignorieren, Skip-Modus, Umbenennen,
+  Wake-on-LAN, Port-Kategorien, Port-Scan mit Abbruch, Infos. Ports nur im eigenen Netz.
+- Strenge CSP, nur `core:default`-Rechte, keine Shell-/Datei-Plugins.
+- Oberfläche: Design „Graphit“, **eckig** (kein Radius), dunkel. Seitenleiste klappt automatisch zu.
+  Transparenz: aus / nur Hintergrund / Glas-Panels (`backdrop-filter`), Werte über CSS-Variablen.
+  Einstellungen der Oberfläche im `localStorage`.
+- Ohne Tauri (`npm run dev`) läuft die Oberfläche mit Demodaten (`src/mock.ts`) – für Entwicklung und
+  Screenshots, ohne echtes Netz.
+- Farben für den Vergleich (geprüft gegen den dunklen Hintergrund, alle Paare unterscheidbar):
+  neu `#338ced` (+), weg `#e76624` (−), neue IP `#00a888` (↔), immer mit Zeichen und Text.
+- **Nicht getestet:** echtes Fenster mit Compositor-Transparenz, echte Scans aus der App (Cloud-Umgebung
+  ohne LAN); Oberfläche im Browser und Rust-Befehle per Unit-Test geprüft.

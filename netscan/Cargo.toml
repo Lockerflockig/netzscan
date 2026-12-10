@@ -16,3 +16,9 @@ clap_complete.workspace = true
 libc.workspace = true
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+
+# Bibliothek (src/lib.rs) + Programm: die GUI in netscan-gui/ benutzt die Bibliothek.
+[[bin]]
+name = "netscan"
+path = "src/main.rs"
+doc = false
