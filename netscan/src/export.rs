@@ -80,6 +80,7 @@ pub fn build(with_history: bool, only: Option<&str>) -> Result<Bundle> {
 
 /// Übernimmt eine Exportdatei. Mit `dry_run` wird nur gezählt, nichts geschrieben.
 pub fn import(b: &Bundle, dry_run: bool) -> Result<Report> {
+    check(b)?;
     let mut report = Report::default();
     for inc in &b.networks {
         let mut st = crate::store::open(&inc.id)?;
@@ -138,6 +139,19 @@ pub fn import(b: &Bundle, dry_run: bool) -> Result<Report> {
         }
     }
     Ok(report)
+}
+
+/// Prüft alle Netz-IDs der Datei, bevor etwas geschrieben wird.
+pub fn check(b: &Bundle) -> Result<()> {
+    for id in b.networks.iter().map(|n| n.id.as_str()).chain(b.history.keys().map(String::as_str)) {
+        if !crate::store::valid_id(id) {
+            bail!("the export file is damaged: invalid network id {id:?}");
+        }
+    }
+    if let Some(name) = b.history.values().flatten().map(|(n, _)| n).find(|n| !crate::history::valid_file_name(n)) {
+        bail!("the export file is damaged: invalid history file name {name:?}");
+    }
+    Ok(())
 }
 
 /// Liest eine Exportdatei und prüft die Version.
@@ -276,6 +290,20 @@ fn toml_string(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn bad_ids_are_rejected_before_anything_is_written() {
+        let mut b = Bundle { format: FORMAT, ..Default::default() };
+        assert!(check(&b).is_ok());
+        b.history.insert("../x".into(), vec![("scan-1.json".into(), Snapshot::default())]);
+        assert!(check(&b).is_err());
+        b.history.clear();
+        b.history.insert("aa-bb".into(), vec![("../evil.json".into(), Snapshot::default())]);
+        assert!(check(&b).is_err());
+        b.history.clear();
+        b.networks.push(NetworkStore { id: "a/b".into(), ..Default::default() });
+        assert!(check(&b).is_err());
+    }
     use super::*;
     use crate::expect::Expected;
     use std::net::Ipv4Addr;

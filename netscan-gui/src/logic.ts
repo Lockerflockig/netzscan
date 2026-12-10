@@ -229,3 +229,36 @@ export function glassHint(os: string): string {
   }
   return 'Needs a desktop with a compositor. Blur behind the window comes from the desktop (for example KWin with its blur effect, Hyprland or picom); without it the panels are just see-through. Panels stop at 45 % so text stays readable.'
 }
+
+/** Ruft `step` alle `ms` Millisekunden auf, bis es `true` liefert oder `stop()` kommt.
+ *  Ein `stop()` während eines laufenden Schritts verhindert jeden weiteren. */
+export function poller(step: () => Promise<boolean>, ms: number, onDone?: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let on = false
+  let run = 0 // jeder start() beginnt einen neuen Lauf; alte Schritte enden still
+  async function tick(mine: number) {
+    if (!on || mine !== run) return
+    const done = await step().catch(() => false)
+    if (!on || mine !== run) return
+    if (done) {
+      on = false
+      onDone?.()
+      return
+    }
+    timer = setTimeout(() => void tick(mine), ms)
+  }
+  return {
+    get running() {
+      return on
+    },
+    start() {
+      if (on) return
+      on = true
+      void tick(++run)
+    },
+    stop() {
+      on = false
+      clearTimeout(timer)
+    },
+  }
+}

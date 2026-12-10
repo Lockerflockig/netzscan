@@ -85,7 +85,11 @@ pub fn resolve(ips: &[Ipv4Addr], own_ip: Ipv4Addr, deadline: Instant) -> HashMap
         if left.is_zero() || sock.set_read_timeout(Some(left)).is_err() {
             break;
         }
-        let Ok((n, from)) = sock.recv_from(&mut buf) else { break };
+        let (n, from) = match sock.recv_from(&mut buf) {
+            Ok(r) => r,
+            Err(e) if super::keep_listening(&e) => continue,
+            Err(_) => break,
+        };
         let SocketAddr::V4(from) = from else { continue };
         found.extend(own_names(*from.ip(), &buf[..n], &wanted));
     }

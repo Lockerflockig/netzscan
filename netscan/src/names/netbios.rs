@@ -72,7 +72,12 @@ pub fn resolve(ips: &[Ipv4Addr], deadline: Instant) -> HashMap<Ipv4Addr, String>
         if left.is_zero() || sock.set_read_timeout(Some(left)).is_err() {
             break;
         }
-        let Ok((n, SocketAddr::V4(from))) = sock.recv_from(&mut buf) else { break };
+        let (n, from) = match sock.recv_from(&mut buf) {
+            Ok(r) => r,
+            Err(e) if super::keep_listening(&e) => continue,
+            Err(_) => break,
+        };
+        let SocketAddr::V4(from) = from else { continue };
         let ip = *from.ip();
         if wire::u16_at(&buf[..n], 0) != Some(id) || !ips.contains(&ip) {
             continue;

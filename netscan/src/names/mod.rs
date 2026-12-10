@@ -26,6 +26,14 @@ pub fn tidy(name: &str) -> String {
     n.chars().take(63).collect()
 }
 
+/// Soll nach einem Fehler beim Empfangen weiter auf Antworten gewartet werden?
+///
+/// Unter Windows meldet ein UDP-Socket ein ICMP „Port unreachable“ eines Geräts als
+/// `ConnectionReset` beim nächsten Empfangen – die Antworten der anderen kommen trotzdem noch.
+pub(crate) fn keep_listening(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::ConnectionReset
+}
+
 /// Löst Namen für alle Adressen auf. Reihenfolge der Quellen: DNS, mDNS, NetBIOS.
 pub fn resolve(ips: &[Ipv4Addr], own_ip: Ipv4Addr, timeout: Duration) -> HashMap<Ipv4Addr, String> {
     if ips.is_empty() {
@@ -50,6 +58,14 @@ pub fn resolve(ips: &[Ipv4Addr], own_ip: Ipv4Addr, timeout: Duration) -> HashMap
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unreachable_device_does_not_end_listening() {
+        use std::io::{Error, ErrorKind};
+        assert!(keep_listening(&Error::from(ErrorKind::ConnectionReset)));
+        assert!(!keep_listening(&Error::from(ErrorKind::WouldBlock)));
+        assert!(!keep_listening(&Error::from(ErrorKind::TimedOut)));
+    }
+
     use super::*;
 
     #[test]

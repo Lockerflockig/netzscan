@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { ago, compressIps, DEFAULT_HIDE, expectStatusLabel, glassHint, formatPorts, groupByVendor, isHidden, parsePorts, shortIp, shortVendor, simpleMatch, sortDevices } from './logic'
+import { describe, expect, it, vi } from 'vitest'
+import { ago, compressIps, DEFAULT_HIDE, expectStatusLabel, glassHint, poller, formatPorts, groupByVendor, isHidden, parsePorts, shortIp, shortVendor, simpleMatch, sortDevices } from './logic'
 import type { DeviceRow } from './types'
 
 function dev(p: Partial<DeviceRow>): DeviceRow {
@@ -81,5 +81,55 @@ describe('glassHint', () => {
     expect(glassHint('windows')).toContain('Windows')
     expect(glassHint('windows')).not.toContain('compositor')
     expect(glassHint('linux')).toContain('compositor')
+  })
+})
+
+describe('poller', () => {
+  it('does not start again when stopped during a running step', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    let release: () => void = () => {}
+    const p = poller(() => {
+      calls++
+      return new Promise<boolean>((r) => (release = () => r(false)))
+    }, 1000)
+    p.start()
+    expect(calls).toBe(1)
+    p.stop() // z. B. Ansicht verlassen, während gescannt wird
+    release()
+    await vi.runAllTimersAsync()
+    expect(calls).toBe(1)
+    vi.useRealTimers()
+  })
+
+  it('runs a single loop after stop and start during a running step', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const pending: (() => void)[] = []
+    const p = poller(() => {
+      calls++
+      return new Promise<boolean>((r) => pending.push(() => r(false)))
+    }, 1000)
+    p.start()
+    p.stop()
+    p.start() // zweiter Schritt läuft
+    pending.splice(0).forEach((f) => f())
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(calls).toBe(3) // 2 Starts + genau 1 Wiederholung, nicht 2
+    p.stop()
+    vi.useRealTimers()
+  })
+
+  it('repeats until the step reports done, then calls onDone', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    let done = false
+    const p = poller(async () => ++calls === 3, 1000, () => (done = true))
+    p.start()
+    await vi.runAllTimersAsync()
+    expect(calls).toBe(3)
+    expect(done).toBe(true)
+    expect(p.running).toBe(false)
+    vi.useRealTimers()
   })
 })

@@ -3,7 +3,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from '../components/Icon.vue'
 import { api } from '../api'
-import { ago, expectStatusLabel, isIpv4, shortTime } from '../logic'
+import { ago, expectStatusLabel, isIpv4, poller, shortTime } from '../logic'
 import { app, attempt, copy, currentNetwork, loadExpected, runScan, toast } from '../state'
 import type { ExpectedRow } from '../types'
 
@@ -52,24 +52,24 @@ async function check() {
 
 // „Warten bis da“: alle 15 s scannen, bis kein Eintrag mehr fehlt.
 const waiting = ref(false)
-let timer: number | undefined
 const missing = computed(() => app.expected.filter((e) => e.status === 'missing').length)
-async function waitLoop() {
-  if (!waiting.value) return
-  await check()
-  if (missing.value === 0) {
+const wait = poller(
+  async () => {
+    await check()
+    return missing.value === 0
+  },
+  15000,
+  () => {
     waiting.value = false
     toast('All expected devices were found.')
-    return
-  }
-  timer = window.setTimeout(waitLoop, 15000)
-}
+  },
+)
 function toggleWait() {
-  waiting.value = !waiting.value
-  window.clearTimeout(timer)
-  if (waiting.value) waitLoop()
+  if (wait.running) wait.stop()
+  else wait.start()
+  waiting.value = wait.running
 }
-onUnmounted(() => window.clearTimeout(timer))
+onUnmounted(() => wait.stop())
 
 function showDevice(key: string | null) {
   if (!key) return

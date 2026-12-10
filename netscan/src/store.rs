@@ -142,7 +142,8 @@ impl Locked {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+/// Netz-IDs werden zu Datei- und Ordnernamen: nur Buchstaben, Ziffern, `-` `.` `_`, kein `.` vorn.
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
         && !id.starts_with('.')

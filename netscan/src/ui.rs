@@ -24,16 +24,26 @@ const COLOR: Style = Style {
 };
 const PLAIN: Style = Style { bold: "", dim: "", green: "", yellow: "", cyan: "", red: "", reset: "" };
 
+/// Versteht das Terminal Steuerzeichen? Unter Windows schaltet das den VT-Modus der Konsole ein
+/// (die alte Konsole von Windows 10 zeigt sonst `←[32m`); Linux-Terminals können es immer.
+fn ansi_ok() -> bool {
+    #[cfg(windows)]
+    return ratatui::crossterm::ansi_support::supports_ansi();
+    #[cfg(not(windows))]
+    true
+}
+
 pub fn style() -> &'static Style {
     static USE_COLOR: OnceLock<bool> = OnceLock::new();
-    let color = *USE_COLOR.get_or_init(|| std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none());
+    let color = *USE_COLOR
+        .get_or_init(|| std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() && ansi_ok());
     if color { &COLOR } else { &PLAIN }
 }
 
 /// Fortschritt auf stderr in einer Zeile, die immer wieder überschrieben wird. Leerer Text = löschen.
 pub fn status(msg: &str) {
     let mut err = std::io::stderr();
-    if !err.is_terminal() {
+    if !err.is_terminal() || !ansi_ok() {
         return;
     }
     let s = style();
