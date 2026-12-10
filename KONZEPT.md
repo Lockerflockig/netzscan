@@ -277,7 +277,9 @@ Fertig, wenn `cargo test -p netscan vendor` bzw. `… history` grün ist. **Stan
 - Befehle (`src-tauri/src/commands.rs`): Übersicht, Geräte, Filter, Scan mit Fortschritt über einen
   Kanal und Abbruch, Verlauf, Vergleich zweier Scans, Alias, Ignorieren, Skip-Modus, Umbenennen,
   Wake-on-LAN, Port-Kategorien, Port-Scan mit Abbruch, Infos. Ports nur im eigenen Netz.
-- Strenge CSP, nur `core:default`-Rechte, keine Shell-/Datei-Plugins.
+- Strenge CSP, nur `core:default`-Rechte plus `dialog:allow-open`/`allow-save` (Export/Import: Datei
+  wählen; gelesen und geschrieben wird in Rust) und `notification:default` (automatischer Scan).
+  Keine Shell- oder Datei-Plugins.
 - Oberfläche: Design „Graphit“, **eckig** (kein Radius), dunkel. Seitenleiste klappt automatisch zu.
   Transparenz: aus / nur Hintergrund / Glas-Panels (`backdrop-filter`), Werte über CSS-Variablen.
   Einstellungen der Oberfläche im `localStorage`.
@@ -287,3 +289,51 @@ Fertig, wenn `cargo test -p netscan vendor` bzw. `… history` grün ist. **Stan
   neu `#338ced` (+), weg `#e76624` (−), neue IP `#00a888` (↔), immer mit Zeichen und Text.
 - **Nicht getestet:** echtes Fenster mit Compositor-Transparenz, echte Scans aus der App (Cloud-Umgebung
   ohne LAN); Oberfläche im Browser und Rust-Befehle per Unit-Test geprüft.
+
+## 16. Abnahme neuer Geräte (Erwarten, Konflikte, freie IPs)
+
+Anlass: vorkonfigurierte Server mit fester IP (Firmennetz 192.168.1.x, ~60 Geräte); die Absprache steht
+meist auf einem Zettel und ist oft falsch. Ziel: eintragen, was gelten soll, scannen, Abweichung sehen.
+
+- `expect.rs`: Einträge (`Name`, IP, optional MAC, Notiz, `created`, `done`) im `NetworkStore` des Netzes.
+  `evaluate` ist rein (Gerätedaten, `last_scan`, Konflikte, eigener Schlüssel, Gateway → Status):
+  Konflikt > MAC-Regel (ok / elsewhere / taken / missing) > Gerät auf der IP (neu → ok, seit mehr als
+  24 h vor dem Eintrag bekannt, Router oder dieser Rechner → taken) > genau ein neues Gerät woanders →
+  elsewhere (Zahlendreher) > missing. Beim ersten `ok` wird der Name einmal als Alias gesetzt, wenn frei.
+- `conflict.rs`: mehrere MACs für eine IP im selben Scan (der Probe meldet jetzt jedes neue IP/MAC-Paar,
+  `arp::Replies`) und IP-Sprung zwischen zwei MACs gegenüber dem letzten Scan. Als `Record.conflict`
+  gespeichert (nur volle Scans setzen es zurück), Filter `is:conflict`.
+- `free.rs`: nie gesehene Adressen; `--all` auch offline. Eigene IP und Gateway nie „frei“.
+- `export.rs`: eine JSON-Datei (`format: 1`, neuere Formate werden abgelehnt) mit Netzen, Filtern,
+  Port-Kategorien, optional Verlauf. Import führt zusammen: lokale Werte gewinnen, Abweichungen werden
+  gemeldet; `last_scan` bleibt lokal (sonst stimmte „online“ nicht). Filter werden in `config.toml`
+  eingefügt, Kommentare bleiben erhalten.
+- Oberfläche: Ansicht *Expected*, Adress-Raster (/22–/30), *Test* (Ein-Adressen-Scan + alle
+  Port-Kategorien), automatischer Scan mit Benachrichtigung, Export/Import in den Einstellungen.
+
+## 17. Windows
+
+- Ziel: Windows 10/11, ein Kollege mit denselben Aufgaben; Adminrechte vorhanden, aber nicht nötig.
+- **Scan ohne Npcap**: `SendARP` (IP-Hilfs-API) pro Adresse, 64 Threads (`probe/sendarp.rs`; reine
+  Teile `targets`/`parallel` getestet auf allen Plattformen). Kein separater Probe-Prozess – unter
+  Windows braucht ARP keine Sonderrechte. IPv6 nur aus der Nachbartabelle (`GetIpNetTable2`), auf
+  MACs beschränkt, die per ARP geantwortet haben. Bekannte Grenze: `SendARP` antwortet kurz aus dem
+  ARP-Zwischenspeicher, ein eben ausgeschaltetes Gerät kann einen Scan lang „online“ bleiben.
+- **Netzinfos** (`common/src/netinfo/windows.rs`): `GetAdaptersAddresses` → `Adapter`; `pick_adapter`
+  (rein, getestet) wählt verbunden + Ethernet/WLAN + IPv4 + Gateway, kleinste Metrik. Gateway-MAC aus
+  `GetIpNetTable2`, Hostname über `GetComputerNameExW`.
+- **Namen**: DNS über `GetNameInfoW` (Winsock einmal gestartet), mDNS-Schnittstelle über `socket2`
+  (plattformneutral), NetBIOS unverändert.
+- **Pfade**: `%LOCALAPPDATA%\netscan\state`, `%APPDATA%\netscan\config.toml`; `XDG_*` haben Vorrang
+  (Tests). Herstellerliste: neben dem Programm, im Einstellungsordner, bei Nmap, dann Linux-Pfade.
+- `netscan-probe` und `xtask` sind unter Windows Platzhalter mit Hinweis (`main.rs` → `run.rs`).
+- **Setup**: `tauri.windows.conf.json` (nur unter Windows wirksam): NSIS, `currentUser`, legt
+  `netscan.exe` (externalBin), `oui.txt` (IEEE, beim Bauen geladen) und `path.ps1` neben
+  `netscan-gui.exe`; Hooks tragen den Ordner in den Benutzer-PATH ein/aus (Registry-Wert roh, damit
+  `%VARIABLEN%` erhalten bleiben). Dazu eine portable ZIP.
+- **Glas-Modus**: Befehl `set_glass`; ab Build 22523 Acrylic (System-Backdrop), sonst Blur (`effect_for`,
+  getestet). Release-Build ohne Konsolenfenster.
+- **CI** (`.github/workflows`): Linux fmt/clippy/test, Windows clippy/test + Kurztest der
+  Kommandozeile, Oberfläche (vue-tsc, vitest, Build, src-tauri clippy/test), Windows-Setup als Artefakt
+  bei jedem Push; Tag `v*` → Release. Von Linux aus: `--target x86_64-pc-windows-gnu` für clippy.
+- **Nicht getestet**: echter Scan unter Windows (kein Windows-Rechner mit LAN in der Entwicklungsumgebung).
