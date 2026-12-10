@@ -121,8 +121,10 @@ netscan scan --json           # JSON statt Tabelle
 `netscan-gui` nutzt dieselben Daten wie `netscan` (Geräte, Aliase, Ignore-Liste, Verlauf, Filter) –
 beides lässt sich gemischt verwenden.
 
-- **Seitenleiste** klappt von selbst zu und öffnet sich, wenn die Maus an den linken Rand kommt
-  (in den Einstellungen abschaltbar; die Nadel oben hält sie offen). Darin auch der Netzwechsel.
+- **Eigene Titelleiste** (verschieben, minimieren, maximieren, schließen) – sie wird mit dem Rest
+  durchsichtig.
+- **Seitenleiste** ist eingeklappt ganz unsichtbar und erscheint, wenn die Maus den linken
+  Fensterrand berührt (in den Einstellungen abschaltbar; die Nadel oben hält sie offen). Darin auch der Netzwechsel.
 - **Geräte**: Tabelle, Kacheln oder nach Hersteller gruppiert; Filterfeld mit derselben Syntax wie
   `find` (inkl. `@gespeichert`); **Ausblenden**-Menü für offline, ignoriert, neu, Zufalls-MAC,
   ohne Namen und einzelne Hersteller. Detailspalte mit eigenem Namen, Adressen und offenen Ports.
@@ -136,17 +138,19 @@ beides lässt sich gemischt verwenden.
 - **Vergleich**: zwei beliebige Scans eines Netzes (oder ein frischer Scan gegen einen gespeicherten),
   als eine Liste oder nebeneinander; + neu, − weg, ↔ neue IP.
 - **Einstellungen**: Transparenz *aus* / *nur Hintergrund* (Panels bleiben deckend) / *Glas-Panels*
-  (durchscheinend, Hintergrund darunter weichgezeichnet), mit Reglern; eigene Port-Kategorien.
+  (Hintergrund klar, Panels wie getöntes Milchglas) / *Durchsichtig* (alles klar, Panels nur noch
+  als Rahmen), mit Reglern; **Textfarben** (Text und Nebentext) frei wählbar; eigene Port-Kategorien.
 
-Transparenz braucht einen Compositor (KWin, Mutter, Hyprland, Sway, picom …). Das Weichzeichnen
-*hinter* dem Fenster übernimmt der Compositor (z. B. KWin-Blur, Hyprland `blur`, picom `--blur`);
-unter GNOME nur mit Erweiterung. Ohne Compositor bleibt das Fenster einfach deckend.
+Transparenz braucht unter Linux einen Compositor (KWin, Hyprland, Sway, picom …); ohne bleibt das
+Fenster deckend. Weichgezeichnet wird bewusst nichts: Das Milchglas ist nur eine Tönung der Panels,
+der Desktop dahinter bleibt scharf. Zeichnet der Compositor das ganze Fenster weich, für netscan
+abschalten – unter Hyprland z. B. mit einer `windowrule` `noblur` für die Klasse des Fensters
+(`hyprctl clients` zeigt sie).
 
 Neu in der App: Ansicht **Erwarten** (siehe unten), **Adress-Raster** unter *Netze* (belegt, offline,
 frei, Konflikt; Klick kopiert die Adresse), **Test** im Rechtsklick-Menü und in den Details,
 **automatischer Scan** alle 1–15 Minuten mit Systembenachrichtigung, **Export/Import** in den
-Einstellungen. Unter Windows zeichnet Windows selbst den Hintergrund weich (Acrylic ab Windows 11,
-sonst ein einfacher Weichzeichner).
+Einstellungen. Unter Windows scheint der Desktop direkt durch das Fenster.
 
 ### Neue Geräte abnehmen (Erwarten)
 

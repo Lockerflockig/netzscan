@@ -157,6 +157,9 @@ Abweichungen vom ursprünglichen Plan:
 **Nachtrag (2026-12-10):** Port-Check per TCP (`netscan ports`, Kategorien, eigene in `ports.toml`),
 Teil-Scans (`--range`, `--only-new`), Verlauf auf 10 Scans (einstellbar) und die optionale Desktop-App
 (Abschnitt 15).
+Port-Check: 64 Verbindungen gleichzeitig, 400 ms je Port. Ports ohne jede Antwort bekommen eine
+zweite, ruhigere Runde (16 gleichzeitig, 1,2 s), wenn das Gerät sonst ablehnt und es höchstens
+2048 sind – Router mit Scan-Schutz verwerfen bei großen Bereichen sonst auch offene Ports.
 
 Später, optional: Benachrichtigung bei neuem Gerät (nur solange netscan im Vordergrund läuft),
 `--update-oui`.
@@ -280,8 +283,12 @@ Fertig, wenn `cargo test -p netscan vendor` bzw. `… history` grün ist. **Stan
 - Strenge CSP, nur `core:default`-Rechte plus `dialog:allow-open`/`allow-save` (Export/Import: Datei
   wählen; gelesen und geschrieben wird in Rust) und `notification:default` (automatischer Scan).
   Keine Shell- oder Datei-Plugins.
-- Oberfläche: Design „Graphit“, **eckig** (kein Radius), dunkel. Seitenleiste klappt automatisch zu.
-  Transparenz: aus / nur Hintergrund / Glas-Panels (`backdrop-filter`), Werte über CSS-Variablen.
+- Oberfläche: Design „Graphit“, **eckig** (kein Radius), dunkel. Eigene Titelleiste (`decorations: false`, Fenster-
+  rechte `allow-minimize`, `allow-toggle-maximize`, `allow-close`, `allow-start-dragging`).
+  Seitenleiste eingeklappt unsichtbar, öffnet am linken Rand (10 px).
+  Transparenz: aus / nur Hintergrund / Glas-Panels (Milchglas: Tönung + Rauschen, **kein**
+  Weichzeichnen dahinter) / durchsichtig (Panels Alpha 0, Textschatten); Textfarben wählbar.
+  Alles über CSS-Variablen (`appearanceVars` in `logic.ts`, getestet).
   Einstellungen der Oberfläche im `localStorage`.
 - Ohne Tauri (`npm run dev`) läuft die Oberfläche mit Demodaten (`src/mock.ts`) – für Entwicklung und
   Screenshots, ohne echtes Netz.
@@ -331,8 +338,10 @@ meist auf einem Zettel und ist oft falsch. Ziel: eintragen, was gelten soll, sca
   `netscan.exe` (externalBin), `oui.txt` (IEEE, beim Bauen geladen) und `path.ps1` neben
   `netscan-gui.exe`; Hooks tragen den Ordner in den Benutzer-PATH ein/aus (Registry-Wert roh, damit
   `%VARIABLEN%` erhalten bleiben). Dazu eine portable ZIP.
-- **Glas-Modus**: Befehl `set_glass`; ab Build 22523 Acrylic (System-Backdrop), sonst Blur (`effect_for`,
-  getestet). Release-Build ohne Konsolenfenster.
+- Kein Fenster-Effekt (Acrylic/Blur) mehr: der würde das ganze Fenster weichzeichnen, gewünscht ist
+  klarer Hintergrund. Release-Build ohne Konsolenfenster.
+- **Port-Prüfung**: Sockets mit `SIO_TCP_INITIAL_RTO` (keine SYN-Wiederholung), damit ein RST sofort
+  „geschlossen“ ergibt statt nach ~1 s Wiederholungen.
 - **CI** (`.github/workflows`): Linux fmt/clippy/test, Windows clippy/test + Kurztest der
   Kommandozeile, Oberfläche (vue-tsc, vitest, Build, src-tauri clippy/test), Windows-Setup als Artefakt
   bei jedem Push; Tag `v*` → Release. Von Linux aus: `--target x86_64-pc-windows-gnu` für clippy.

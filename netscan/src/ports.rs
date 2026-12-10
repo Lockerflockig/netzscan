@@ -268,20 +268,90 @@ pub enum Progress {
     Checked(usize, usize),
 }
 
-/// Prüft die Ports nacheinander auf mehreren Threads. `cancel` beendet die Prüfung vorzeitig
+/// Was ein einzelner Verbindungsversuch ergab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// Verbindung kam zustande.
+    Open,
+    /// Das Gerät hat abgelehnt (RST): sicher zu.
+    Closed,
+    /// Keine Antwort in der Wartezeit: gefiltert – oder ein Paket ging verloren.
+    Silent,
+}
+
+/// Zweite Runde für stumme Ports: so viele gleichzeitig und so viel länger warten.
+const RETRY_WORKERS: usize = 16;
+const RETRY_SLOWER: u32 = 3;
+/// Mehr stumme Ports werden nicht wiederholt (sonst dauert es Minuten).
+const MAX_RETRY: usize = 2048;
+
+/// Prüft die Ports auf mehreren Threads. `cancel` beendet die Prüfung vorzeitig
 /// (Rückgabe: bis dahin gefundene offene Ports, sortiert).
+///
+/// Ports, die gar nicht antworten, bekommen eine zweite, ruhigere Runde – aber nur, wenn das
+/// Gerät sonst ablehnt. Router mit Schutz gegen Port-Scans verwerfen bei vielen Versuchen in
+/// kurzer Zeit Pakete; ohne zweite Runde fehlen dann offene Ports im Ergebnis.
 pub fn scan(
     ip: Ipv4Addr,
     ports: &[u16],
     timeout: Duration,
     cancel: &AtomicBool,
+    progress: impl FnMut(Progress),
+) -> Vec<u16> {
+    scan_with(ports, timeout, cancel, |port, t| probe(ip, port, t), progress)
+}
+
+/// [`scan`] mit austauschbarem Verbindungsversuch (für Tests).
+fn scan_with(
+    ports: &[u16],
+    timeout: Duration,
+    cancel: &AtomicBool,
+    probe: impl Fn(u16, Duration) -> Answer + Sync,
     mut progress: impl FnMut(Progress),
 ) -> Vec<u16> {
-    let next = AtomicUsize::new(0);
-    let (tx, rx) = mpsc::channel::<(u16, bool)>();
+    let total = ports.len();
     let mut open = Vec::new();
+    let mut silent = Vec::new();
+    let mut closed = false;
+    let mut done = 0;
+    run(ports, WORKERS, timeout, cancel, &probe, |port, answer| {
+        done += 1;
+        match answer {
+            Answer::Open => {
+                open.push(port);
+                progress(Progress::Open(port));
+            }
+            Answer::Closed => closed = true,
+            Answer::Silent => silent.push(port),
+        }
+        progress(Progress::Checked(done, total));
+    });
+    if closed && !silent.is_empty() && silent.len() <= MAX_RETRY && !cancel.load(Ordering::Relaxed) {
+        silent.sort_unstable();
+        run(&silent, RETRY_WORKERS, timeout * RETRY_SLOWER, cancel, &probe, |port, answer| {
+            if answer == Answer::Open {
+                open.push(port);
+                progress(Progress::Open(port));
+            }
+        });
+    }
+    open.sort_unstable();
+    open
+}
+
+/// Arbeitet `ports` mit `workers` Threads ab; `each` bekommt jedes Ergebnis.
+fn run(
+    ports: &[u16],
+    workers: usize,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    probe: &(impl Fn(u16, Duration) -> Answer + Sync),
+    mut each: impl FnMut(u16, Answer),
+) {
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel::<(u16, Answer)>();
     std::thread::scope(|s| {
-        for _ in 0..WORKERS.min(ports.len()) {
+        for _ in 0..workers.min(ports.len()) {
             let tx = tx.clone();
             let next = &next;
             s.spawn(move || {
@@ -291,26 +361,69 @@ pub fn scan(
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(&port) = ports.get(i) else { break };
-                    let ok = TcpStream::connect_timeout(&SocketAddr::from((ip, port)), timeout).is_ok();
-                    if tx.send((port, ok)).is_err() {
+                    if tx.send((port, probe(port, timeout))).is_err() {
                         break;
                     }
                 }
             });
         }
         drop(tx);
-        let mut done = 0;
-        for (port, ok) in rx {
-            done += 1;
-            if ok {
-                open.push(port);
-                progress(Progress::Open(port));
-            }
-            progress(Progress::Checked(done, ports.len()));
+        for (port, answer) in rx {
+            each(port, answer);
         }
     });
-    open.sort_unstable();
-    open
+}
+
+/// Ein Verbindungsversuch.
+fn probe(ip: Ipv4Addr, port: u16, timeout: Duration) -> Answer {
+    let addr = SocketAddr::from((ip, port));
+    let result = match socket() {
+        Some(sock) => sock.connect_timeout(&addr.into(), timeout),
+        None => TcpStream::connect_timeout(&addr, timeout).map(drop),
+    };
+    match result {
+        Ok(()) => Answer::Open,
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => Answer::Closed,
+        Err(_) => Answer::Silent,
+    }
+}
+
+/// Unter Windows ein Socket, der eine Ablehnung (RST) sofort meldet. Ohne das versucht Windows
+/// es nach einem RST noch zweimal und meldet erst nach rund einer Sekunde „abgelehnt“ – länger
+/// als [`TIMEOUT`]: Jeder geschlossene Port sähe dann wie ein stummer aus und kostete die volle
+/// Wartezeit samt zusätzlicher SYN-Pakete.
+#[cfg(windows)]
+fn socket() -> Option<socket2::Socket> {
+    use socket2::{Domain, Socket, Type};
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_PARAMETERS, WSAIoctl};
+    let sock = Socket::new(Domain::IPV4, Type::STREAM, None).ok()?;
+    let params = TCP_INITIAL_RTO_PARAMETERS {
+        Rtt: u16::MAX,               // TCP_INITIAL_RTO_UNSPECIFIED_RTT: Standard behalten
+        MaxSynRetransmissions: 0xFE, // TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS
+    };
+    let mut returned = 0u32;
+    // SAFETY: gültiger Socket, Eingabepuffer zeigt auf `params` mit passender Länge, kein Overlapped.
+    unsafe {
+        WSAIoctl(
+            sock.as_raw_socket() as _,
+            SIO_TCP_INITIAL_RTO,
+            (&params as *const TCP_INITIAL_RTO_PARAMETERS).cast(),
+            std::mem::size_of::<TCP_INITIAL_RTO_PARAMETERS>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+            None,
+        );
+    }
+    // Klappt das ioctl nicht (alte Windows-Version), ist es nur langsamer: Socket trotzdem nehmen.
+    Some(sock)
+}
+
+#[cfg(not(windows))]
+fn socket() -> Option<socket2::Socket> {
+    None
 }
 
 /// Merkt sich das Ergebnis beim Gerät: geprüfte Ports werden ersetzt, andere bleiben.
@@ -439,6 +552,44 @@ mod tests {
         assert!(seen.contains(&Progress::Checked(2, 2)));
         cancel.store(true, Ordering::Relaxed);
         assert!(scan(Ipv4Addr::LOCALHOST, &[open_port], TIMEOUT, &cancel, |_| {}).is_empty(), "abgebrochen");
+    }
+
+    #[test]
+    fn silent_ports_get_a_second_calmer_look() {
+        // Wie ein Router, der bei vielen Versuchen kurz Pakete verwirft: Port 80 schweigt beim
+        // ersten Mal, die übrigen sind sauber geschlossen. Die zweite Runde findet 80 doch noch.
+        let tries = std::sync::Mutex::new(Vec::new());
+        let probe = |port: u16, t: Duration| {
+            tries.lock().unwrap().push((port, t));
+            let n = tries.lock().unwrap().iter().filter(|(p, _)| *p == port).count();
+            match (port, n) {
+                (80, 1) => Answer::Silent,
+                (80, _) => Answer::Open,
+                _ => Answer::Closed,
+            }
+        };
+        let ports: Vec<u16> = (1..=200).collect();
+        let cancel = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let open = scan_with(&ports, TIMEOUT, &cancel, probe, |p| seen.push(p));
+        assert_eq!(open, [80]);
+        assert!(seen.contains(&Progress::Open(80)));
+        let tries = tries.into_inner().unwrap();
+        assert_eq!(tries.len(), 201, "nur der stumme Port wird wiederholt");
+        assert!(tries.iter().any(|&(p, t)| p == 80 && t > TIMEOUT), "mit längerer Wartezeit");
+    }
+
+    #[test]
+    fn a_device_that_never_answers_is_not_asked_twice() {
+        // Firewall verwirft alles: eine zweite Runde brächte nichts außer Wartezeit.
+        let count = AtomicUsize::new(0);
+        let probe = |_: u16, _: Duration| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Answer::Silent
+        };
+        let cancel = AtomicBool::new(false);
+        assert!(scan_with(&[22, 80, 443], TIMEOUT, &cancel, probe, |_| {}).is_empty());
+        assert_eq!(count.load(Ordering::Relaxed), 3);
     }
 
     #[test]
